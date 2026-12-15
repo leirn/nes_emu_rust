@@ -32,8 +32,6 @@ pub struct Cartridge {
     is_chr_ram: bool,
     mirroring: Mirroring,
     mapper_id: u16,
-    // mapper is last cause size is unknown at compile time
-    //mapper: Box<dyn mapper::Mapper>,
 }
 
 impl Cartridge {
@@ -58,10 +56,7 @@ impl Cartridge {
             trainer: vec![],
             is_chr_ram: false,
             mirroring: Mirroring::Horizontal,
-            mapper_id: 0, /*
-                          mapper: Box::new(
-                              mapper0::Mapper0::new()
-                          )*/
+            mapper_id: 0,
         };
         cartridge.parse_rom(rom_file);
         cartridge
@@ -213,37 +208,6 @@ impl Cartridge {
 
         buf_reader
     }
-    /*
-    /// Read cartridge RAM
-    pub fn read_ram(&self, address: u16) -> u8 {
-        self.mapper.read_ram(address)
-    }
-
-    /// Read cartridge PRG ROM
-    pub fn read_prg_rom(&self, address: u16) -> u8 {
-        self.mapper.read_prg_rom(address)
-    }
-
-    /// Read cartridge CHR ROM
-    pub fn read_chr_rom(&self, address: u16) -> u8 {
-        self.mapper.read_chr_rom(address)
-    }
-
-    /// Write cartridge RAM
-    pub fn write_ram(&self, address: u16, value: u8) {
-        self.mapper.write_ram(address, value);
-    }
-
-    /// Write cartridge PRG ROM
-    pub fn write_prg_rom(&self, address: u16, value: u8) {
-        self.mapper.write_prg_rom(address, value);
-    }
-
-    /// Write cartridge CHR ROM
-    pub fn write_chr_rom(&self, address: u16, value: u8) {
-        self.mapper.write_chr_rom(address, value);
-    }
-    */
 }
 
 impl Cartridge {
@@ -253,17 +217,17 @@ impl Cartridge {
     }
 
     /// Read cartridge RAM
-    pub fn read_ram(&mut self, address: u16) -> u8 {
+    pub fn read_ram(&self, address: u16) -> u8 {
         self.prg_ram[address as usize % self.prg_ram.len()]
     }
 
     /// Read cartridge PRG ROM
-    pub fn read_prg_rom(&mut self, address: u16) -> u8 {
+    pub fn read_prg_rom(&self, address: u16) -> u8 {
         self.prg_rom[address as usize]
     }
 
     /// Read cartridge CHR ROM
-    pub fn read_chr_rom(&mut self, address: u16) -> u8 {
+    pub fn read_chr_rom(&self, address: u16) -> u8 {
         self.chr_rom[address as usize]
     }
 

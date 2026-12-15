@@ -3,6 +3,7 @@
 use phf::{phf_map, Map};
 
 #[derive(Clone)]
+#[allow(dead_code)] // Catalog for debugging: not every field is read
 pub struct Opcode {
     pub opcode: u8,
     pub mode: &'static str,
@@ -218,7 +219,7 @@ pub static OPCODES: Map<u8, Opcode> = phf_map! {
     227u8 => Opcode {opcode: 227, mode: "Indirect, X", syntax: "ISC ($44, X)", len: 2, time: 8},
     228u8 => Opcode {opcode: 228, mode: "Zero Page", syntax: "CPX $44", len: 2, time: 3},
     229u8 => Opcode {opcode: 229, mode: "Zero Page", syntax: "SBC $44", len: 2, time: 3},
-    230u8 => Opcode {opcode: 230, mode: "Zero Page", syntax: "DEC $44", len: 2, time: 5},
+    230u8 => Opcode {opcode: 230, mode: "Zero Page", syntax: "INC $44", len: 2, time: 5},
     231u8 => Opcode {opcode: 231, mode: "Zero Page", syntax: "ISC $44", len: 2, time: 5},
     232u8 => Opcode {opcode: 232, mode: "Implied", syntax: "INX", len: 1, time: 2},
     233u8 => Opcode {opcode: 233, mode: "Immediate", syntax: "SBC #$44", len: 2, time: 2},
@@ -226,14 +227,14 @@ pub static OPCODES: Map<u8, Opcode> = phf_map! {
     235u8 => Opcode {opcode: 235, mode: "Immediate", syntax: "SBC #$44", len: 2, time: 2},
     236u8 => Opcode {opcode: 236, mode: "Absolute", syntax: "CPX $4400", len: 3, time: 4},
     237u8 => Opcode {opcode: 237, mode: "Absolute", syntax: "SBC $4400", len: 3, time: 4},
-    238u8 => Opcode {opcode: 238, mode: "Absolute", syntax: "DEC $4400", len: 3, time: 6},
+    238u8 => Opcode {opcode: 238, mode: "Absolute", syntax: "INC $4400", len: 3, time: 6},
     239u8 => Opcode {opcode: 239, mode: "Absolute", syntax: "ISC $4400", len: 3, time: 6},
     240u8 => Opcode {opcode: 240, mode: "Relative", syntax: "BEQ #$44", len: 2, time: 2},
     241u8 => Opcode {opcode: 241, mode: "Indirect, Y", syntax: "SBC ($44), Y", len: 2, time: 5},
-    243u8 => Opcode {opcode: 243, mode: "Indirect, Y", syntax: "ISC ($44), Y", len: 2, time: 4},
+    243u8 => Opcode {opcode: 243, mode: "Indirect, Y", syntax: "ISC ($44), Y", len: 2, time: 8},
     244u8 => Opcode {opcode: 244, mode: "Zero Page, X", syntax: "DOP", len: 2, time: 4},
     245u8 => Opcode {opcode: 245, mode: "Zero Page, X", syntax: "SBC $44, X", len: 2, time: 4},
-    246u8 => Opcode {opcode: 246, mode: "Zero Page, X", syntax: "DEC $44, X", len: 2, time: 6},
+    246u8 => Opcode {opcode: 246, mode: "Zero Page, X", syntax: "INC $44, X", len: 2, time: 6},
     247u8 => Opcode {opcode: 247, mode: "Zero Page, X", syntax: "ISC $44, X", len: 2, time: 6},
     248u8 => Opcode {opcode: 248, mode: "Implied", syntax: "SED", len: 1, time: 2},
     249u8 => Opcode {opcode: 249, mode: "Absolute, Y", syntax: "SBC $4400, Y", len: 3, time: 4},
@@ -241,6 +242,6 @@ pub static OPCODES: Map<u8, Opcode> = phf_map! {
     251u8 => Opcode {opcode: 251, mode: "Absolute, Y", syntax: "ISC $4400, Y", len: 3, time: 7},
     252u8 => Opcode {opcode: 252, mode: "Absolute, X", syntax: "TOP", len: 3, time: 4},
     253u8 => Opcode {opcode: 253, mode: "Absolute, X", syntax: "SBC $4400, X", len: 3, time: 4},
-    254u8 => Opcode {opcode: 254, mode: "Absolute, X", syntax: "DEC $4400, X", len: 3, time: 7},
+    254u8 => Opcode {opcode: 254, mode: "Absolute, X", syntax: "INC $4400, X", len: 3, time: 7},
     255u8 => Opcode {opcode: 255, mode: "Absolute, X", syntax: "ISC $4400, X", len: 3, time: 7},
 };

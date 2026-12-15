@@ -6,9 +6,10 @@ use sdl2::surface::Surface;
 use sdl2::video::Window;
 use std::cell::RefCell;
 use std::rc::Rc;
-pub struct Screen<'a> {
+#[allow(dead_code)] // Scaling modes are work in progress, not wired yet
+pub struct Screen {
     canvas: Canvas<Window>,
-    surface: Surface<'a>,
+    surface: Surface<'static>,
     g_scaling_mode: ScalingMode,
 }
 
@@ -16,32 +17,35 @@ const SCREEN_WIDTH: u32 = 256;
 const SCREEN_HEIGHT: u32 = 240;
 
 #[derive(PartialEq, Clone, Copy)]
-enum ScalingMode {
-    ScalingModeAspectFit,
-    ScalingModeAspectFill,
-    ScalingModeIntegerFactor,
-    ScalingModeFullscreen,
-    ScalingModeAspectCorrect,
-    ScalingModeCount,
+#[allow(dead_code)] // Only AspectFit is used for now
+pub enum ScalingMode {
+    AspectFit,
+    AspectFill,
+    IntegerFactor,
+    Fullscreen,
+    AspectCorrect,
+    Count,
 }
 
+#[allow(dead_code)]
 pub const TEXTURE_ASPECT_RATIO: f64 = SCREEN_WIDTH as f64 / SCREEN_HEIGHT as f64;
 
-impl Screen<'_> {
+impl Screen {
     /// Instantiate Screen component
-    pub fn new(sdl_context: Rc<RefCell<sdl2::Sdl>>) -> Screen<'static> {
-        let scale = 3;
+    pub fn new(sdl_context: Rc<RefCell<sdl2::Sdl>>) -> Screen {
+        const SCALE: u32 = 3;
         let _video_subsystem = sdl_context.borrow_mut().video().unwrap();
         let _window = _video_subsystem
             .window("Window", SCREEN_WIDTH, SCREEN_HEIGHT)
             .opengl() // this line DOES NOT enable opengl, but allows you to create/get an OpenGL context from your window.
             .build()
             .unwrap();
-        let mut _canvas = _window
-            .into_canvas()
-            .index(Screen::find_sdl_gl_driver().unwrap())
-            .build()
-            .unwrap();
+        // Prefer the OpenGL renderer, fall back to SDL default one when not available
+        let mut canvas_builder = _window.into_canvas();
+        if let Some(index) = Screen::find_sdl_gl_driver() {
+            canvas_builder = canvas_builder.index(index);
+        }
+        let mut _canvas = canvas_builder.build().unwrap();
 
         let mut _surface =
             Surface::new(SCREEN_WIDTH, SCREEN_HEIGHT, PixelFormatEnum::Index8).unwrap();
@@ -50,16 +54,13 @@ impl Screen<'_> {
 
         _canvas
             .window_mut()
-            .set_size(
-                (3 * SCREEN_WIDTH).try_into().unwrap(),
-                (3 * SCREEN_HEIGHT).try_into().unwrap(),
-            )
+            .set_size(SCALE * SCREEN_WIDTH, SCALE * SCREEN_HEIGHT)
             .unwrap();
 
         Screen {
             canvas: _canvas,
             surface: _surface,
-            g_scaling_mode: ScalingMode::ScalingModeAspectFit,
+            g_scaling_mode: ScalingMode::AspectFit,
         }
     }
 
@@ -97,11 +98,12 @@ impl Screen<'_> {
         self.canvas.present();
     }
 
+    #[allow(dead_code)]
     pub fn update_window_viewport(&mut self) {
         let (window_height, window_width) = self.canvas.window().size();
 
         // If the scaling mode is fullscreen, use the window size
-        if self.g_scaling_mode == ScalingMode::ScalingModeFullscreen {
+        if self.g_scaling_mode == ScalingMode::Fullscreen {
             self.canvas.viewport().set_x(0);
             self.canvas.viewport().set_y(0);
             self.canvas.viewport().set_width(window_width);
@@ -109,18 +111,17 @@ impl Screen<'_> {
             return;
         }
 
-        let texture_aspect_ratio;
-        if self.g_scaling_mode == ScalingMode::ScalingModeAspectCorrect {
-            texture_aspect_ratio = 4 as f64 / 3 as f64;
+        let texture_aspect_ratio = if self.g_scaling_mode == ScalingMode::AspectCorrect {
+            4.0 / 3.0
         } else {
-            texture_aspect_ratio = TEXTURE_ASPECT_RATIO;
-        }
+            TEXTURE_ASPECT_RATIO
+        };
 
         let mut max_viewport_width = window_width;
         let mut max_viewport_height = window_height;
 
         // For "integer factor" scaling, pick the highest integer factor that fits into the window
-        if self.g_scaling_mode == ScalingMode::ScalingModeIntegerFactor {
+        if self.g_scaling_mode == ScalingMode::IntegerFactor {
             max_viewport_width =
                 ((window_width as f64 / SCREEN_WIDTH as f64) * SCREEN_WIDTH as f64) as u32;
             max_viewport_height =
@@ -141,7 +142,7 @@ impl Screen<'_> {
         // The only difference between aspect fill and fit is that fit will leave black bars
         // and fill will crop the image.
         // TODO : does not seem to work, always in fit mode without preserving ratio
-        if self.g_scaling_mode == ScalingMode::ScalingModeAspectFill {
+        if self.g_scaling_mode == ScalingMode::AspectFill {
             should_preserve_width = !should_preserve_width;
         }
 
@@ -176,10 +177,12 @@ impl Screen<'_> {
         self.canvas.present();
     }
 
+    #[allow(dead_code)]
     pub fn get_scaling_mode(&self) -> ScalingMode {
         self.g_scaling_mode
     }
 
+    #[allow(dead_code)]
     pub fn set_scaling_mode(&mut self, mode: ScalingMode) {
         self.g_scaling_mode = mode;
         self.update_window_viewport();

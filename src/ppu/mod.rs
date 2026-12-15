@@ -13,8 +13,8 @@ pub struct Status {
     pub line: u16,
 }
 
-pub struct Ppu<'a> {
-    screen: screen::Screen<'a>,
+pub struct Ppu {
+    screen: screen::Screen,
     interrupt_bus: Rc<RefCell<Interrupt>>,
     cartridge: Rc<RefCell<Cartridge>>,
     mirroring: Mirroring,
@@ -63,13 +63,13 @@ pub struct Ppu<'a> {
     sprite_x_coordinate_table_register: VecDeque<u8>,
 }
 
-impl Ppu<'_> {
+impl Ppu {
     /// Instantiate the PPU
     pub fn new(
         _sdl_context: Rc<RefCell<sdl2::Sdl>>,
         _cartridge: Rc<RefCell<Cartridge>>,
         _interrupt_bus: Rc<RefCell<Interrupt>>,
-    ) -> Ppu<'static> {
+    ) -> Ppu {
         let mirroring = _cartridge.borrow().get_mirroring();
         Ppu {
             screen: screen::Screen::new(_sdl_context),
@@ -139,15 +139,13 @@ impl Ppu<'_> {
         // Pixel rendering
         match self.line {
             0..=239u16 => {
-                if self.col > 0 && self.col < 257 {
-                    if self.is_bg_rendering_enabled() || self.is_sprite_rendering_enabled() {
-                        let pixel_color = self.compute_next_pixel();
-                        self.screen.update_pixel(
-                            (self.col - 1) as u8,
-                            self.line as u8,
-                            pixel_color,
-                        );
-                    }
+                if self.col > 0
+                    && self.col < 257
+                    && (self.is_bg_rendering_enabled() || self.is_sprite_rendering_enabled())
+                {
+                    let pixel_color = self.compute_next_pixel();
+                    self.screen
+                        .update_pixel((self.col - 1) as u8, self.line as u8, pixel_color);
                 }
                 // Nothing happens during Vblank
                 self.next_background_evaluation();
@@ -374,7 +372,7 @@ impl Ppu<'_> {
     /// 0x3f20 to 0x3fff = Palette ram mirror
     fn read_ppu_memory(&mut self, address: u16) -> u8 {
         match address {
-            0..=0x1fff => self.cartridge.borrow_mut().read_chr_rom(address),
+            0..=0x1fff => self.cartridge.borrow().read_chr_rom(address),
             0x2000..=0x3eff => self.vram[self.nametable_index(address)],
             0x3f00..=0x3fff => self.palette_vram[Self::palette_index(address)],
             _ => panic!("Out of PPU memory range, address : {:04x}", address),
@@ -416,10 +414,20 @@ impl Ppu<'_> {
     /// Palette RAM index, with $3F10/$3F14/$3F18/$3F1C mirrored to $3F00/$3F04/$3F08/$3F0C
     fn palette_index(address: u16) -> usize {
         let index = (address & 0x1f) as usize;
-        if index >= 0x10 && index % 4 == 0 {
+        if index >= 0x10 && index.is_multiple_of(4) {
             index - 0x10
         } else {
             index
+        }
+    }
+
+    /// Value of a PPU register without the side effects of a CPU read (for logs)
+    pub fn peek_register(&self, address: u16) -> u8 {
+        match address {
+            0x2002 => self.ppustatus,
+            0x2004 => self.primary_oam[self.oamaddr as usize],
+            0x2007 => self.ppudata,
+            _ => 0,
         }
     }
 
@@ -816,53 +824,5 @@ impl Ppu<'_> {
             xor ^= i;
         }
         xor
-    }
-
-    pub fn print_primary_oam(&self) {
-        println!("Primary OAM");
-    }
-
-    pub fn print_secondary_oam(&self) {
-        println!("Secondary OAM");
-        self.sub_print_oam(0);
-        self.sub_print_oam(0x20);
-    }
-    fn sub_print_oam(&self, address: usize) {
-        println!("{:04x}:{:04x}    {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} {:02x}",
-            address,
-            address + 0x1f,
-            self.secondary_oam[address],
-            self.secondary_oam[address+1],
-            self.secondary_oam[address+2],
-            self.secondary_oam[address+3],
-            self.secondary_oam[address+4],
-            self.secondary_oam[address+5],
-            self.secondary_oam[address+6],
-            self.secondary_oam[address+7],
-            self.secondary_oam[address+8],
-            self.secondary_oam[address+9],
-            self.secondary_oam[address+10],
-            self.secondary_oam[address+11],
-            self.secondary_oam[address+12],
-            self.secondary_oam[address+13],
-            self.secondary_oam[address+14],
-            self.secondary_oam[address+15],
-            self.secondary_oam[address+16],
-            self.secondary_oam[address+17],
-            self.secondary_oam[address+18],
-            self.secondary_oam[address+19],
-            self.secondary_oam[address+20],
-            self.secondary_oam[address+21],
-            self.secondary_oam[address+22],
-            self.secondary_oam[address+23],
-            self.secondary_oam[address+24],
-            self.secondary_oam[address+25],
-            self.secondary_oam[address+26],
-            self.secondary_oam[address+27],
-            self.secondary_oam[address+28],
-            self.secondary_oam[address+29],
-            self.secondary_oam[address+30],
-            self.secondary_oam[address+31],
-        );
     }
 }

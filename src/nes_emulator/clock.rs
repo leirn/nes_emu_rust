@@ -43,11 +43,6 @@ impl Clock {
         }
     }
 
-    /// Get number of clock ticks since start
-    pub fn get_clock_count(&self) -> u128 {
-        self.clock_count
-    }
-
     /// Get current fps
     pub fn get_fps(&self) -> f64 {
         if self.frame_history.len() < CLOCK_HISTORY_SIZE {
