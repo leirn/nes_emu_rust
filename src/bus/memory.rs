@@ -42,37 +42,19 @@ impl Bus<'_> {
 
     /// Read 16-bit little endian address from memory
     pub fn read_rom_16(&mut self, address: u16) -> u16 {
-        let high;
-        let low;
-        if address > 0x7fff {
-            low = self.cartridge.borrow_mut().read_prg_rom(address - 0x8000);
-            high = self
-                .cartridge
-                .borrow_mut()
-                .read_prg_rom(address + 1 - 0x8000);
-        } else {
-            low = self.internal_ram[address as usize];
-            high = self.internal_ram[(address + 1) as usize]; // So that reading never cross pages
-        }
-        low as u16 + ((high as u16) << 8)
+        let low = self.read_rom(address);
+        let high = self.read_rom(address.wrapping_add(1));
+        u16::from_le_bytes([low, high])
     }
 
     /// Read 16-bit little endian address from memory without crossing memory page
+    ///
+    /// Used for zero page indirect addressing and the JMP ($xxFF) hardware bug.
     pub fn read_rom_16_no_crossing_page(&mut self, address: u16) -> u16 {
-        let high_address = (address & 0xFF00) + ((address + 1) & 0xff);
-        let high;
-        let low;
-        if address > 0x7fff {
-            low = self.cartridge.borrow_mut().read_prg_rom(address - 0x8000);
-            high = self
-                .cartridge
-                .borrow_mut()
-                .read_prg_rom(high_address - 0x8000);
-        } else {
-            low = self.internal_ram[address as usize];
-            high = self.internal_ram[high_address as usize]; // So that reading never cross pages
-        }
-        low as u16 + ((high as u16) << 8)
+        let high_address = (address & 0xff00) | (address.wrapping_add(1) & 0x00ff);
+        let low = self.read_rom(address);
+        let high = self.read_rom(high_address);
+        u16::from_le_bytes([low, high])
     }
 
     /// Lecture de la mémoire, à restucturer comme suit:
@@ -92,22 +74,23 @@ impl Bus<'_> {
                     0x2002 => self.ppu.read_0x2002(),
                     0x2004 => self.ppu.read_0x2004(),
                     0x2007 => self.ppu.read_0x2007(),
-                    _ => panic!("Write only address : {}", address),
+                    _ => 0, // Write only registers: open bus, not emulated
                 }
             }
             0x4000..=0x4017 => {
                 match address {
                     // Read input 1
+                    // After 8 reads, official controllers return 1. Bit 6 comes from open bus.
                     0x4016 => {
                         let value = self.controller_1_status & 1;
-                        self.controller_1_status >>= 1;
-                        value
+                        self.controller_1_status = (self.controller_1_status >> 1) | 0x80;
+                        value | 0x40
                     }
                     // Read input 2
                     0x4017 => {
                         let value = self.controller_2_status & 1;
-                        self.controller_2_status >>= 1;
-                        value
+                        self.controller_2_status = (self.controller_2_status >> 1) | 0x80;
+                        value | 0x40
                     }
                     // Read APU
                     _ => self.apu.read_registers(address),
@@ -136,7 +119,7 @@ impl Bus<'_> {
                 match local_address {
                     0x2000 => self.ppu.write_0x2000(value),
                     0x2001 => self.ppu.write_0x2001(value),
-                    0x2002 => panic!("Read only address {}", address), // Read-only
+                    0x2002 => (), // Read-only register: write is ignored
                     0x2003 => self.ppu.write_0x2003(value),
                     0x2004 => self.ppu.write_0x2004(value),
                     0x2005 => self.ppu.write_0x2005(value),

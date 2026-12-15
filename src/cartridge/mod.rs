@@ -4,6 +4,14 @@ use std::fs::File;
 use std::io::BufReader;
 use std::io::Read;
 
+/// Nametable mirroring, given by the iNES header
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mirroring {
+    Horizontal,
+    Vertical,
+    FourScreen,
+}
+
 pub struct Cartridge {
     pub file_name: String,
     magic: Vec<u8>,
@@ -21,6 +29,8 @@ pub struct Cartridge {
     chr_rom: Vec<u8>,
     prg_ram: Vec<u8>,
     trainer: Vec<u8>,
+    is_chr_ram: bool,
+    mirroring: Mirroring,
     mapper_id: u16,
     // mapper is last cause size is unknown at compile time
     //mapper: Box<dyn mapper::Mapper>,
@@ -46,6 +56,8 @@ impl Cartridge {
             chr_rom: vec![],
             prg_ram: vec![],
             trainer: vec![],
+            is_chr_ram: false,
+            mirroring: Mirroring::Horizontal,
             mapper_id: 0, /*
                           mapper: Box::new(
                               mapper0::Mapper0::new()
@@ -66,7 +78,8 @@ impl Cartridge {
 
         self.prg_rom = vec![];
         self.chr_rom = vec![];
-        self.prg_ram = vec![];
+        // A size of 0 in the header means 8KB for compatibility
+        self.prg_ram = vec![0; self.prg_ram_size.max(0x2000)];
 
         if self.is_trainer {
             buf_reader
@@ -86,6 +99,19 @@ impl Cartridge {
             .take(self.chr_rom_size as u64)
             .read_to_end(&mut self.chr_rom)
             .expect("File too short, check your file for error");
+
+        // No CHR ROM means the cartridge provides 8KB of CHR RAM
+        if self.chr_rom_size == 0 {
+            self.is_chr_ram = true;
+            self.chr_rom = vec![0; 0x2000];
+        }
+
+        if self.mapper_id != 0 {
+            log::warn!(
+                "Mapper {} is not supported, only mapper 0 (NROM) is implemented",
+                self.mapper_id
+            );
+        }
 
         // Mapper 0 trick
         if self.prg_rom_size == 0x4000 {
@@ -138,7 +164,14 @@ impl Cartridge {
             .read_to_end(&mut tmp)
             .expect("File too short, check your file for error");
         self.f6 = tmp[0];
-        self.is_trainer = ((self.f6 >> 3) & 1) != 0;
+        self.is_trainer = ((self.f6 >> 2) & 1) != 0;
+        self.mirroring = if (self.f6 >> 3) & 1 != 0 {
+            Mirroring::FourScreen
+        } else if self.f6 & 1 != 0 {
+            Mirroring::Vertical
+        } else {
+            Mirroring::Horizontal
+        };
         let mut tmp: Vec<u8> = vec![];
         buf_reader
             .by_ref()
@@ -214,9 +247,14 @@ impl Cartridge {
 }
 
 impl Cartridge {
+    /// Nametable mirroring of the cartridge
+    pub fn get_mirroring(&self) -> Mirroring {
+        self.mirroring
+    }
+
     /// Read cartridge RAM
     pub fn read_ram(&mut self, address: u16) -> u8 {
-        self.prg_ram[address as usize]
+        self.prg_ram[address as usize % self.prg_ram.len()]
     }
 
     /// Read cartridge PRG ROM
@@ -231,16 +269,19 @@ impl Cartridge {
 
     /// Write cartridge RAM
     pub fn write_ram(&mut self, address: u16, value: u8) {
-        self.prg_ram[address as usize] = value;
+        let len = self.prg_ram.len();
+        self.prg_ram[address as usize % len] = value;
     }
 
     /// Write cartridge PRG ROM
-    pub fn write_prg_rom(&mut self, address: u16, value: u8) {
-        self.prg_rom[address as usize] = value;
-    }
+    ///
+    /// PRG ROM is read only. Writes would be mapper registers, none on mapper 0.
+    pub fn write_prg_rom(&mut self, _address: u16, _value: u8) {}
 
-    /// Write cartridge CHR ROM
+    /// Write cartridge CHR ROM. Only possible when the cartridge has CHR RAM
     pub fn write_chr_rom(&mut self, address: u16, value: u8) {
-        self.chr_rom[address as usize] = value;
+        if self.is_chr_ram {
+            self.chr_rom[address as usize] = value;
+        }
     }
 }
