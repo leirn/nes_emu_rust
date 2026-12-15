@@ -1,439 +1,241 @@
-//! APU Component
+//! APU (Audio Processing Unit) component
+//!
+//! Five channels (2 pulses, triangle, noise, DMC) produce levels that are mixed
+//! non-linearly. A frame counter clocks the envelopes, sweeps and length counters
+//! at ~240Hz and can raise an IRQ.
+//! See https://www.nesdev.org/wiki/APU
+mod audio;
+mod dmc;
+mod envelope;
+mod length_counter;
+mod noise;
+mod pulse;
+mod triangle;
 
-use crate::bus::interrupt::Interrupt;
-use sdl2::audio::{AudioCallback, AudioSpecDesired};
+use audio::AudioOutput;
+use dmc::Dmc;
+use noise::Noise;
+use pulse::Pulse;
 use std::cell::RefCell;
 use std::rc::Rc;
+use triangle::Triangle;
 
-#[allow(dead_code)]
+/// Frame counter steps, in CPU cycles since the last reset (NTSC)
+const FOUR_STEP_SEQUENCE: [u32; 6] = [7457, 14913, 22371, 29828, 29829, 29830];
+const FIVE_STEP_SEQUENCE: [u32; 6] = [7457, 14913, 22371, 29829, 37281, 37282];
+
 pub struct Apu {
-    sdl_audio: sdl2::AudioSubsystem,
-    interrupt_bus: Rc<RefCell<Interrupt>>,
-    mixer: Mixer,
     pulse_1: Pulse,
     pulse_2: Pulse,
-    noise: Noise,
     triangle: Triangle,
-    dmc: Dmc,
+    noise: Noise,
+    pub dmc: Dmc,
 
-    enable_dmc: bool,
-    enable_noise: bool,
-    enable_triangle: bool,
-    enable_pulse_1: bool,
-    enable_pulse_2: bool,
+    /// CPU cycles since the last frame counter reset
+    frame_cycle: u32,
+    five_step_mode: bool,
+    irq_inhibit: bool,
+    frame_irq: bool,
+    /// Write to $4017 waiting to take effect (value, remaining CPU cycles)
+    pending_frame_counter_write: Option<(u8, u8)>,
+    /// The pulse timers are clocked every other CPU cycle
+    is_odd_cycle: bool,
+
+    pulse_table: [f32; 31],
+    tnd_table: [f32; 203],
+    output: AudioOutput,
 }
 
 impl Apu {
     /// Instantiate APU component
-    pub fn new(
-        _sdl_context: Rc<RefCell<sdl2::Sdl>>,
-        _interrupt_bus: Rc<RefCell<Interrupt>>,
-    ) -> Apu {
-        let mut apu = Apu {
-            mixer: Mixer {
-                phase_inc: 440.0 / 44100_f32,
-                phase: 0.0,
-                volume: 0.25,
-            },
-            sdl_audio: _sdl_context.borrow_mut().audio().unwrap(),
-            interrupt_bus: _interrupt_bus,
-            pulse_1: Pulse {
-                byte_0: 0,
-                byte_1: 0,
-                byte_2: 0,
-                byte_3: 0,
-                duty: 0,
-                enveloppe_loop_length_counter_halt: false,
-                constant_volume: false,
-                volume_envelope: 0,
-                sweep_unit_enabled: false,
-                sweep_unit_period: 0,
-                sweep_unit_negate: false,
-                sweep_unit_shift: 0,
-                timer: 0,
-                length_counter_load: 0,
-            },
-            pulse_2: Pulse {
-                byte_0: 0,
-                byte_1: 0,
-                byte_2: 0,
-                byte_3: 0,
-                duty: 0,
-                enveloppe_loop_length_counter_halt: false,
-                constant_volume: false,
-                volume_envelope: 0,
-                sweep_unit_enabled: false,
-                sweep_unit_period: 0,
-                sweep_unit_negate: false,
-                sweep_unit_shift: 0,
-                timer: 0,
-                length_counter_load: 0,
-            },
-            triangle: Triangle {
-                byte_0: 0,
-                byte_2: 0,
-                byte_3: 0,
-                lenght_counter_halt_linear_counter_control: false,
-                linear_counter_load: 0,
-                length_counter_load: 0,
-                timer: 0,
-            },
-            noise: Noise {
-                byte_0: 0,
-                byte_2: 0,
-                byte_3: 0,
-                envelope_loop_length_counter_halt: false,
-                constant_volume: false,
-                volume_envelope: 0,
-                loop_noise: false,
-                noise_period: 0,
-                length_counter_load: 0,
-            },
-            dmc: Dmc {
-                byte_0: 0,
-                irq_enabled: false,
-                loop_sample: false,
-                frequency: 0,
-                load_counter: 0,
-                sample_address: 0,
-                sample_length: 0,
-            },
-
-            enable_dmc: false,
-            enable_noise: false,
-            enable_triangle: false,
-            enable_pulse_1: false,
-            enable_pulse_2: false,
-        };
-
-        // Initialise registers
-        apu.pulse_1.set_byte_0(0x30);
-        apu.pulse_1.set_byte_1(0x08);
-        apu.pulse_1.set_byte_2(0x00);
-        apu.pulse_1.set_byte_3(0x00);
-        apu.pulse_2.set_byte_0(0x30);
-        apu.pulse_2.set_byte_1(0x08);
-        apu.pulse_2.set_byte_2(0x00);
-        apu.pulse_2.set_byte_3(0x00);
-        apu.triangle.set_byte_0(0x80);
-        apu.triangle.set_byte_2(0x00);
-        apu.triangle.set_byte_3(0x00);
-        apu.noise.set_byte_0(0x30);
-        apu.noise.set_byte_2(0x00);
-        apu.noise.set_byte_3(0x00);
-        apu.dmc.set_byte_0(0x00);
-        apu.dmc.set_byte_1(0x00);
-        apu.dmc.set_byte_2(0x00);
-        apu.dmc.set_byte_3(0x00);
-
-        apu
+    pub fn new(_sdl_context: Rc<RefCell<sdl2::Sdl>>) -> Apu {
+        let audio = _sdl_context.borrow().audio().ok();
+        Apu {
+            pulse_1: Pulse::new(true),
+            pulse_2: Pulse::new(false),
+            triangle: Triangle::default(),
+            noise: Noise::new(),
+            dmc: Dmc::new(),
+            frame_cycle: 0,
+            five_step_mode: false,
+            irq_inhibit: false,
+            frame_irq: false,
+            pending_frame_counter_write: None,
+            is_odd_cycle: false,
+            // Non-linear mixer approximations, see https://www.nesdev.org/wiki/APU_Mixer
+            pulse_table: std::array::from_fn(|n| {
+                if n == 0 {
+                    0.0
+                } else {
+                    95.52 / (8128.0 / n as f32 + 100.0)
+                }
+            }),
+            tnd_table: std::array::from_fn(|n| {
+                if n == 0 {
+                    0.0
+                } else {
+                    163.67 / (24329.0 / n as f32 + 100.0)
+                }
+            }),
+            output: AudioOutput::new(audio),
+        }
     }
 
-    pub fn start(&mut self) {
-        let _desired_spec = AudioSpecDesired {
-            freq: Some(44100),
-            channels: Some(1), // mono
-            samples: None,     // default sample size
-        };
-        /*
-        let device = self.sdl_audio.open_playback(None, &desired_spec, |spec| {
-            self.mixer
-        }).unwrap();
+    pub fn start(&mut self) {}
 
-        // Start playing sound
-        device.resume();
-        */
+    /// Next APU step, called on every CPU cycle
+    pub fn next(&mut self) {
+        // Triangle, noise and DMC periods are in CPU cycles, pulses in APU cycles
+        self.triangle.clock_timer();
+        self.noise.clock_timer();
+        self.dmc.clock_timer();
+        if self.is_odd_cycle {
+            self.pulse_1.clock_timer();
+            self.pulse_2.clock_timer();
+        }
+        self.is_odd_cycle = !self.is_odd_cycle;
+
+        self.clock_frame_counter();
+        let sample = self.mix();
+        self.output.push(sample);
     }
 
-    /// Next APU cycle
-    pub fn next(&self) {}
+    fn clock_frame_counter(&mut self) {
+        if let Some((value, delay)) = self.pending_frame_counter_write {
+            if delay > 1 {
+                self.pending_frame_counter_write = Some((value, delay - 1));
+            } else {
+                self.pending_frame_counter_write = None;
+                self.five_step_mode = value & 0x80 != 0;
+                self.frame_cycle = 0;
+                // Switching to 5-step mode clocks the units immediately
+                if self.five_step_mode {
+                    self.clock_quarter_frame();
+                    self.clock_half_frame();
+                }
+                // The sequence starts counting on the next cycle
+                return;
+            }
+        }
 
-    /// Read APU registers
+        self.frame_cycle += 1;
+        let sequence = if self.five_step_mode {
+            &FIVE_STEP_SEQUENCE
+        } else {
+            &FOUR_STEP_SEQUENCE
+        };
+        let step = sequence.iter().position(|&cycle| cycle == self.frame_cycle);
+        let is_four_step = !self.five_step_mode;
+        match step {
+            Some(0) | Some(2) => self.clock_quarter_frame(),
+            Some(1) => {
+                self.clock_quarter_frame();
+                self.clock_half_frame();
+            }
+            Some(3) => self.raise_frame_irq(is_four_step),
+            Some(4) => {
+                self.clock_quarter_frame();
+                self.clock_half_frame();
+                self.raise_frame_irq(is_four_step);
+            }
+            Some(5) => {
+                self.raise_frame_irq(is_four_step);
+                self.frame_cycle = 0;
+            }
+            _ => (),
+        }
+    }
+
+    /// The IRQ is only raised in 4-step mode, unless inhibited
+    fn raise_frame_irq(&mut self, is_four_step: bool) {
+        if is_four_step && !self.irq_inhibit {
+            self.frame_irq = true;
+        }
+    }
+
+    /// ~240Hz: envelopes and triangle linear counter
+    fn clock_quarter_frame(&mut self) {
+        self.pulse_1.envelope.clock();
+        self.pulse_2.envelope.clock();
+        self.noise.envelope.clock();
+        self.triangle.clock_linear_counter();
+    }
+
+    /// ~120Hz: length counters and sweeps
+    fn clock_half_frame(&mut self) {
+        self.pulse_1.length_counter.clock();
+        self.pulse_2.length_counter.clock();
+        self.triangle.length_counter.clock();
+        self.noise.length_counter.clock();
+        self.pulse_1.clock_sweep();
+        self.pulse_2.clock_sweep();
+    }
+
+    /// Mixer output, between 0 and 1
+    fn mix(&self) -> f32 {
+        let pulse = self.pulse_1.output() + self.pulse_2.output();
+        let tnd = 3 * self.triangle.output() as usize
+            + 2 * self.noise.output() as usize
+            + self.dmc.output() as usize;
+        self.pulse_table[pulse as usize] + self.tnd_table[tnd]
+    }
+
+    /// IRQ line of the APU: frame counter or end of DMC sample
+    pub fn irq_line(&self) -> bool {
+        self.frame_irq || self.dmc.irq_flag
+    }
+
+    /// Samples waiting to be played, None without audio device. Used to pace the emulation
+    pub fn queued_samples(&self) -> Option<u32> {
+        self.output.queued_samples()
+    }
+
+    /// Read APU registers: only $4015 is readable
     pub fn read_registers(&mut self, address: u16) -> u8 {
         match address {
-            0x4000 => self.pulse_1.get_byte_0(),
-            0x4001 => self.pulse_1.get_byte_1(),
-            0x4002 => self.pulse_1.get_byte_2(),
-            0x4003 => self.pulse_1.get_byte_3(),
-            0x4004 => self.pulse_2.get_byte_0(),
-            0x4005 => self.pulse_2.get_byte_1(),
-            0x4006 => self.pulse_2.get_byte_2(),
-            0x4007 => self.pulse_2.get_byte_3(),
-            0x4008 => self.triangle.get_byte_0(),
-            0x4009 => 0, // Unused
-            0x400a => self.triangle.get_byte_2(),
-            0x400b => self.triangle.get_byte_3(),
-            0x400c => self.noise.get_byte_0(),
-            0x400d => 0, // Unused
-            0x400e => self.noise.get_byte_2(),
-            0x400f => self.noise.get_byte_3(),
-            0x4010 => self.dmc.get_byte_0(),
-            0x4011 => self.dmc.get_byte_1(),
-            0x4012 => self.dmc.get_byte_2(),
-            0x4013 => self.dmc.get_byte_3(),
-            0x4015 => self.get_status(),
-            0x4017 => self.get_frame_counter(),
-            _ => 0,
+            0x4015 => {
+                let status = (self.pulse_1.length_counter.is_active() as u8)
+                    | (self.pulse_2.length_counter.is_active() as u8) << 1
+                    | (self.triangle.length_counter.is_active() as u8) << 2
+                    | (self.noise.length_counter.is_active() as u8) << 3
+                    | (self.dmc.is_active() as u8) << 4
+                    | (self.frame_irq as u8) << 6
+                    | (self.dmc.irq_flag as u8) << 7;
+                // Reading the status acknowledges the frame IRQ
+                self.frame_irq = false;
+                status
+            }
+            _ => 0, // Write only registers (open bus, not emulated)
         }
     }
 
     /// Write APU registers
     pub fn write_registers(&mut self, address: u16, value: u8) {
         match address {
-            0x4000 => self.pulse_1.set_byte_0(value),
-            0x4001 => self.pulse_1.set_byte_1(value),
-            0x4002 => self.pulse_1.set_byte_2(value),
-            0x4003 => self.pulse_1.set_byte_3(value),
-            0x4004 => self.pulse_2.set_byte_0(value),
-            0x4005 => self.pulse_2.set_byte_1(value),
-            0x4006 => self.pulse_2.set_byte_2(value),
-            0x4007 => self.pulse_2.set_byte_3(value),
-            0x4008 => self.triangle.set_byte_0(value),
-            0x4009 => (), // Unused
-            0x400a => self.triangle.set_byte_2(value),
-            0x400b => self.triangle.set_byte_3(value),
-            0x400c => self.noise.set_byte_0(value),
-            0x400d => (), // Unused
-            0x400e => self.noise.set_byte_2(value),
-            0x400f => self.noise.set_byte_3(value),
-            0x4010 => self.dmc.set_byte_0(value),
-            0x4011 => self.dmc.set_byte_1(value),
-            0x4012 => self.dmc.set_byte_2(value),
-            0x4013 => self.dmc.set_byte_3(value),
-            0x4015 => self.set_status(value),
-            0x4017 => self.set_frame_counter(value),
-            _ => (),
-        };
-    }
-
-    fn get_status(&self) -> u8 {
-        0
-    }
-
-    fn set_status(&mut self, _value: u8) {}
-
-    fn get_frame_counter(&self) -> u8 {
-        0
-    }
-
-    fn set_frame_counter(&mut self, _value: u8) {}
-}
-
-struct Mixer {
-    phase: f32,
-    volume: f32,
-    phase_inc: f32,
-}
-
-impl AudioCallback for Mixer {
-    // Temporary approach. Will need to be changed to represent NES APU function
-    type Channel = f32;
-    fn callback(&mut self, out: &mut [f32]) {
-        for x in out.iter_mut() {
-            if self.phase >= 0.0 && self.phase <= 0.5 {
-                *x = self.volume;
-            } else {
-                *x = -self.volume;
+            0x4000..=0x4003 => self.pulse_1.write(address & 3, value),
+            0x4004..=0x4007 => self.pulse_2.write(address & 3, value),
+            0x4008..=0x400b => self.triangle.write(address & 3, value),
+            0x400c..=0x400f => self.noise.write(address & 3, value),
+            0x4010..=0x4013 => self.dmc.write(address & 3, value),
+            // ---D NT21: channel enable flags
+            0x4015 => {
+                self.pulse_1.length_counter.set_enabled(value & 0x01 != 0);
+                self.pulse_2.length_counter.set_enabled(value & 0x02 != 0);
+                self.triangle.length_counter.set_enabled(value & 0x04 != 0);
+                self.noise.length_counter.set_enabled(value & 0x08 != 0);
+                self.dmc.set_enabled(value & 0x10 != 0);
             }
-            self.phase = (self.phase + self.phase_inc) % 1.0;
+            // MI-- ----: frame counter mode and IRQ inhibit
+            0x4017 => {
+                self.irq_inhibit = value & 0x40 != 0;
+                if self.irq_inhibit {
+                    self.frame_irq = false;
+                }
+                // The new mode takes effect 3 or 4 CPU cycles later depending on the APU cycle
+                let delay = if self.is_odd_cycle { 3 } else { 4 };
+                self.pending_frame_counter_write = Some((value, delay));
+            }
+            _ => (),
         }
-    }
-}
-
-/// Pulse register
-struct Pulse {
-    byte_0: u8,
-    byte_1: u8,
-    byte_2: u8,
-    byte_3: u8,
-    duty: u8,
-    enveloppe_loop_length_counter_halt: bool,
-    constant_volume: bool,
-    volume_envelope: u8,
-    sweep_unit_enabled: bool,
-    sweep_unit_period: u8,
-    sweep_unit_negate: bool,
-    sweep_unit_shift: u8,
-    timer: u16,
-    length_counter_load: u8,
-}
-
-impl Pulse {
-    pub fn set_byte_0(&mut self, value: u8) {
-        self.byte_0 = value;
-        self.duty = value >> 6;
-        self.enveloppe_loop_length_counter_halt = (value & 0b100000) != 0;
-        self.constant_volume = (value & 0b10000) != 0;
-        self.volume_envelope = value & 0b1111
-    }
-
-    pub fn get_byte_0(&self) -> u8 {
-        self.byte_0
-    }
-
-    pub fn set_byte_1(&mut self, value: u8) {
-        self.byte_1 = value;
-        self.sweep_unit_enabled = (value & 0b10000000) != 0;
-        self.sweep_unit_period = (value >> 4) & 0b111;
-        self.sweep_unit_negate = (value & 0b1000) != 0;
-        self.sweep_unit_shift = value & 0b111;
-    }
-
-    pub fn get_byte_1(&self) -> u8 {
-        self.byte_1
-    }
-
-    pub fn set_byte_2(&mut self, value: u8) {
-        self.byte_2 = value;
-        self.timer = (self.timer & 0xff00) | (value as u16);
-    }
-
-    pub fn get_byte_2(&self) -> u8 {
-        self.byte_2
-    }
-
-    pub fn set_byte_3(&mut self, value: u8) {
-        self.byte_3 = value;
-        self.length_counter_load = value >> 3;
-        self.timer = (self.timer & 0xff) | ((value as u16 & 0b111) << 8);
-    }
-
-    pub fn get_byte_3(&self) -> u8 {
-        self.byte_3
-    }
-}
-
-/// Triangle register
-struct Triangle {
-    byte_0: u8,
-    byte_2: u8,
-    byte_3: u8,
-    lenght_counter_halt_linear_counter_control: bool,
-    linear_counter_load: u8,
-    length_counter_load: u8,
-    timer: u16,
-}
-
-impl Triangle {
-    pub fn set_byte_0(&mut self, value: u8) {
-        self.byte_0 = value;
-        self.lenght_counter_halt_linear_counter_control = (value & 0b10000000) != 0;
-        self.linear_counter_load = value & 0x7f;
-    }
-
-    pub fn get_byte_0(&self) -> u8 {
-        self.byte_0
-    }
-
-    pub fn set_byte_2(&mut self, value: u8) {
-        self.byte_2 = value;
-        self.timer = (self.timer & 0xff00) | (value as u16);
-    }
-
-    pub fn get_byte_2(&self) -> u8 {
-        self.byte_2
-    }
-
-    pub fn set_byte_3(&mut self, value: u8) {
-        self.byte_3 = value;
-        self.length_counter_load = value >> 3;
-        self.timer = (self.timer & 0xff) | ((value as u16 & 0b111) << 8);
-    }
-
-    pub fn get_byte_3(&self) -> u8 {
-        self.byte_3
-    }
-}
-
-/// Noise register
-struct Noise {
-    byte_0: u8,
-    byte_2: u8,
-    byte_3: u8,
-    envelope_loop_length_counter_halt: bool,
-    constant_volume: bool,
-    volume_envelope: u8,
-    loop_noise: bool,
-    noise_period: u8,
-    length_counter_load: u8,
-}
-
-impl Noise {
-    pub fn set_byte_0(&mut self, value: u8) {
-        self.byte_0 = value;
-        self.envelope_loop_length_counter_halt = (value & 0b100000) != 0;
-        self.constant_volume = (value & 0b10000) != 0;
-        self.volume_envelope = value & 0b1111;
-    }
-
-    pub fn get_byte_0(&self) -> u8 {
-        self.byte_0
-    }
-
-    pub fn set_byte_2(&mut self, value: u8) {
-        self.byte_2 = value;
-        self.loop_noise = (value & 0x80) != 0;
-        self.noise_period = value & 0xf;
-    }
-
-    pub fn get_byte_2(&self) -> u8 {
-        self.byte_2
-    }
-
-    pub fn set_byte_3(&mut self, value: u8) {
-        self.byte_3 = value;
-        self.length_counter_load = value >> 3;
-    }
-
-    pub fn get_byte_3(&self) -> u8 {
-        self.byte_3
-    }
-}
-
-/// DMC Register
-struct Dmc {
-    byte_0: u8,
-    irq_enabled: bool,
-    loop_sample: bool,
-    frequency: u8,
-    load_counter: u8,
-    sample_address: u8,
-    sample_length: u8,
-}
-
-impl Dmc {
-    pub fn set_byte_0(&mut self, value: u8) {
-        self.byte_0 = value;
-        self.irq_enabled = (value & 0x80) != 0;
-        self.loop_sample = (value & 0x40) != 0;
-        self.frequency = value & 0xf;
-    }
-
-    pub fn get_byte_0(&self) -> u8 {
-        self.byte_0
-    }
-
-    pub fn set_byte_1(&mut self, value: u8) {
-        self.load_counter = value & 0x7f;
-    }
-
-    pub fn get_byte_1(&self) -> u8 {
-        self.load_counter
-    }
-
-    pub fn set_byte_2(&mut self, value: u8) {
-        self.sample_address = value;
-    }
-
-    pub fn get_byte_2(&self) -> u8 {
-        self.sample_address
-    }
-
-    pub fn set_byte_3(&mut self, value: u8) {
-        self.sample_length = value;
-    }
-
-    pub fn get_byte_3(&self) -> u8 {
-        self.sample_length
     }
 }

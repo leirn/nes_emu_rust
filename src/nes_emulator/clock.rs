@@ -30,14 +30,13 @@ impl Clock {
     /// Tick at each frame and wait to reach the target frame rate
     pub fn tick(&mut self) {
         self.clock_count += 1;
-        let now = SystemTime::now();
-        sleep(
-            self.target_frame_duration.saturating_sub(
-                now.duration_since(*self.frame_history.back().unwrap())
-                    .unwrap(),
-            ),
-        );
-        self.frame_history.push_back(now);
+        let elapsed = SystemTime::now()
+            .duration_since(*self.frame_history.back().unwrap())
+            .unwrap_or_default();
+        sleep(self.target_frame_duration.saturating_sub(elapsed));
+        // The frame starts after the sleep: measuring from before it would alternate
+        // full and empty sleeps, running up to twice too fast
+        self.frame_history.push_back(SystemTime::now());
         if self.frame_history.len() > CLOCK_HISTORY_SIZE {
             self.frame_history.pop_front();
         }
