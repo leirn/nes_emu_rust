@@ -1,5 +1,8 @@
 //! Cartridge object
+mod mapper;
+
 use log::info;
+use mapper::{build_mapper, Mapper};
 use std::fs::File;
 use std::io::BufReader;
 use std::io::Read;
@@ -10,6 +13,10 @@ pub enum Mirroring {
     Horizontal,
     Vertical,
     FourScreen,
+    /// Every nametable shows the first 1KB of VRAM (set by mappers)
+    SingleScreenLower,
+    /// Every nametable shows the second 1KB of VRAM (set by mappers)
+    SingleScreenUpper,
 }
 
 pub struct Cartridge {
@@ -32,6 +39,7 @@ pub struct Cartridge {
     is_chr_ram: bool,
     mirroring: Mirroring,
     mapper_id: u16,
+    mapper: Box<dyn Mapper>,
 }
 
 impl Cartridge {
@@ -57,6 +65,7 @@ impl Cartridge {
             is_chr_ram: false,
             mirroring: Mirroring::Horizontal,
             mapper_id: 0,
+            mapper: build_mapper(0, 0x4000, 0x2000),
         };
         cartridge.parse_rom(rom_file);
         cartridge
@@ -101,25 +110,8 @@ impl Cartridge {
             self.chr_rom = vec![0; 0x2000];
         }
 
-        if self.mapper_id != 0 {
-            log::warn!(
-                "Mapper {} is not supported, only mapper 0 (NROM) is implemented",
-                self.mapper_id
-            );
-        }
-
-        // Mapper 0 trick
-        if self.prg_rom_size == 0x4000 {
-            info!("PRG Rom extension");
-            let tmp_vec = self.prg_rom.clone();
-            self.prg_rom.extend(tmp_vec.iter());
-            self.prg_rom_size = self.prg_rom.len();
-            assert_eq!(self.prg_rom[0], self.prg_rom[0x4000]);
-        }
-        if self.chr_rom_size == 0x1000 {
-            let tmp_vec = self.chr_rom.clone();
-            self.chr_rom.extend(tmp_vec.iter());
-        }
+        info!("Mapper {}", self.mapper_id);
+        self.mapper = build_mapper(self.mapper_id, self.prg_rom.len(), self.chr_rom.len());
 
         //self.file_name = file_name.clone();
         info!("{}", self.file_name)
@@ -211,9 +203,9 @@ impl Cartridge {
 }
 
 impl Cartridge {
-    /// Nametable mirroring of the cartridge
+    /// Nametable mirroring: set by the mapper when it can, otherwise from the iNES header
     pub fn get_mirroring(&self) -> Mirroring {
-        self.mirroring
+        self.mapper.mirroring().unwrap_or(self.mirroring)
     }
 
     /// Read cartridge RAM
@@ -221,14 +213,14 @@ impl Cartridge {
         self.prg_ram[address as usize % self.prg_ram.len()]
     }
 
-    /// Read cartridge PRG ROM
+    /// Read cartridge PRG ROM. Address is an offset from $8000
     pub fn read_prg_rom(&self, address: u16) -> u8 {
-        self.prg_rom[address as usize]
+        self.prg_rom[self.mapper.prg_rom_index(address)]
     }
 
     /// Read cartridge CHR ROM
     pub fn read_chr_rom(&self, address: u16) -> u8 {
-        self.chr_rom[address as usize]
+        self.chr_rom[self.mapper.chr_index(address)]
     }
 
     /// Write cartridge RAM
@@ -237,15 +229,17 @@ impl Cartridge {
         self.prg_ram[address as usize % len] = value;
     }
 
-    /// Write cartridge PRG ROM
-    ///
-    /// PRG ROM is read only. Writes would be mapper registers, none on mapper 0.
-    pub fn write_prg_rom(&mut self, _address: u16, _value: u8) {}
+    /// CPU write in $8000-$FFFF: PRG ROM is read only, this goes to the mapper registers.
+    /// Address is an offset from $8000
+    pub fn write_prg_rom(&mut self, address: u16, value: u8) {
+        self.mapper.write_register(address, value);
+    }
 
     /// Write cartridge CHR ROM. Only possible when the cartridge has CHR RAM
     pub fn write_chr_rom(&mut self, address: u16, value: u8) {
         if self.is_chr_ram {
-            self.chr_rom[address as usize] = value;
+            let index = self.mapper.chr_index(address);
+            self.chr_rom[index] = value;
         }
     }
 }
