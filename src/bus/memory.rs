@@ -149,7 +149,7 @@ impl Bus<'_> {
                 match address {
                     // OAMDMA
                     0x4014 => {
-                        let start = (value as usize) << 8;
+                        let start = ((value as usize) & 0x07) << 8; // internal RAM is mirrored every 0x800
                         let end = start + 0x100 - 1;
                         self.ppu.write_oamdma(&self.internal_ram[start..=end]);
                         return 514;
