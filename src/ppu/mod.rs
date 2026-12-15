@@ -13,6 +13,10 @@ pub struct Status {
     pub line: u16,
 }
 
+/// Dot of the pre-render line where the rendering state decides the odd frame skip
+/// (ppu_vbl_nmi/10-even_odd_timing: 338 is too late, 336 too soon)
+const SKIP_DECISION_DOT: u16 = 337;
+
 pub struct Ppu {
     screen: screen::Screen,
     interrupt_bus: Rc<RefCell<Interrupt>>,
@@ -37,6 +41,10 @@ pub struct Ppu {
     col: u16,
     line: u16,
     is_odd_frame: bool,
+    /// $2002 was read just before VBlank starts: the flag is not set for this frame
+    is_vblank_suppressed: bool,
+    /// Rendering state latched before the end of the pre-render line, for the odd frame skip
+    is_skip_dot_pending: bool,
 
     // general registers
     ppuctrl: u8,
@@ -93,6 +101,8 @@ impl Ppu {
             col: 0,
             line: 0,
             is_odd_frame: true,
+            is_vblank_suppressed: false,
+            is_skip_dot_pending: false,
 
             // general registers
             ppuctrl: 0,
@@ -151,10 +161,10 @@ impl Ppu {
             241u16 => {
                 if self.col == 1 {
                     self.screen.present();
-                    self.set_vblank();
-                    if self.is_nmi_bit_set() {
-                        self.interrupt_bus.borrow_mut().raise_nmi();
+                    if !self.is_vblank_suppressed {
+                        self.set_vblank();
                     }
+                    self.is_vblank_suppressed = false;
                 }
             }
             261u16 => {
@@ -171,6 +181,15 @@ impl Ppu {
             _ => (),
         }
 
+        // Odd frames are one dot shorter when rendering is enabled: the last dot of the
+        // pre-render line is skipped. The decision is taken on the dot before.
+        if self.line == 261 && self.col == SKIP_DECISION_DOT {
+            self.is_skip_dot_pending = self.is_odd_frame && self.is_rendering_enabled();
+        }
+        if self.line == 261 && self.col == 339 && self.is_skip_dot_pending {
+            self.col = 340;
+        }
+
         self.col = (self.col + 1) % 341;
         if self.col == 0 {
             // End of scan line
@@ -178,10 +197,6 @@ impl Ppu {
         }
         if (self.col, self.line) == (0, 0) {
             self.interrupt_bus.borrow_mut().set_frame_updated();
-            // Odd frames are one cycle shorter, only when rendering is enabled
-            if self.is_odd_frame && self.is_rendering_enabled() {
-                self.col = 1;
-            }
             self.is_odd_frame = !self.is_odd_frame;
         }
     }
@@ -421,6 +436,12 @@ impl Ppu {
         }
     }
 
+    /// NMI line: active while VBlank is set and NMI is enabled in PPUCTRL.
+    /// The CPU detects its rising edge, so enabling NMI during VBlank triggers one.
+    pub fn nmi_line(&self) -> bool {
+        self.is_nmi_bit_set() && self.ppustatus & 0x80 != 0
+    }
+
     /// Value of a PPU register without the side effects of a CPU read (for logs)
     pub fn peek_register(&self, address: u16) -> u8 {
         match address {
@@ -433,6 +454,11 @@ impl Ppu {
 
     /// Update PPU internal register when CPU read 0x2002 memory address
     pub fn read_0x2002(&mut self) -> u8 {
+        // Race with VBlank: a read on the dot before the flag is set reads it clear and
+        // prevents it (and the NMI) for this frame
+        if self.line == 241 && self.col == 1 {
+            self.is_vblank_suppressed = true;
+        }
         self.register_w = false;
         self.ppuaddr = 0;
         let value = self.ppustatus;
@@ -526,13 +552,6 @@ impl Ppu {
         } else {
             self.inc_vert_v();
             self.inc_hor_v();
-        }
-    }
-
-    /// Write OAM with memory from main vram passed in value
-    pub fn write_oamdma(&mut self, value: &[u8]) {
-        for (i, byte) in value.iter().enumerate().take(0x100) {
-            self.primary_oam[self.oamaddr.wrapping_add(i as u8) as usize] = *byte;
         }
     }
 

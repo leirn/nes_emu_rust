@@ -1,5 +1,9 @@
+//! Signals between components that are not plain memory accesses
+//!
+//! NMI comes directly from the PPU (`Ppu::nmi_line`) and the APU IRQ from the APU
+//! (`Apu::irq_line`): the CPU samples those lines on every cycle.
 pub struct Interrupt {
-    is_nmi: bool,
+    /// Cartridge IRQ line (mappers with an IRQ counter, e.g. MMC3)
     is_irq: bool,
     is_frame_updated: bool,
 }
@@ -8,34 +12,19 @@ impl Interrupt {
     // Create new interrupt object
     pub fn new() -> Interrupt {
         Interrupt {
-            is_nmi: false,
             is_irq: false,
             is_frame_updated: false,
         }
     }
 
-    /// Raises an NMI interrupt
-    pub fn raise_nmi(&mut self) {
-        self.is_nmi = true;
+    /// Level of the cartridge IRQ line
+    pub fn is_irq_active(&self) -> bool {
+        self.is_irq
     }
 
-    /// Checked and clear NMI interrupt
-    pub fn check_and_clear_nmi(&mut self) -> bool {
-        let ret = self.is_nmi;
-        self.is_nmi = false;
-        ret
-    }
-
-    /// Raises an IRQ interrupt
-    pub fn _raise_irq(&mut self) {
-        self.is_irq = true;
-    }
-
-    /// Checked and clear NMI interrupt
-    pub fn check_and_clear_irq(&mut self) -> bool {
-        let ret = self.is_irq;
-        self.is_irq = false;
-        ret
+    /// Set the cartridge IRQ line (level triggered: it stays active until acknowledged)
+    pub fn _set_irq(&mut self, is_active: bool) {
+        self.is_irq = is_active;
     }
 
     /// Set is_frame_updated to true
@@ -43,7 +32,7 @@ impl Interrupt {
         self.is_frame_updated = true;
     }
 
-    /// Set is_frame_updated to true
+    /// Returns true once per completed frame
     pub fn check_and_clear_frame_updated(&mut self) -> bool {
         let ret = self.is_frame_updated;
         self.is_frame_updated = false;

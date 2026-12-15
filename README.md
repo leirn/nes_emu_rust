@@ -8,11 +8,11 @@ This repository intends to port nes_emu_py once it will be working enough.
 This a sandbox to learn programming in Rust.
 
 Current status:
-- CPU : fully functional and compliant to nestest
-- PPU : implementation in progress. Probably 80 to 90% done
-- APU : not started
-- Inputs : Just started, not pluged yet. 20% done
-- Mappers : only mapper 0 hardcoded
+- CPU : cycle accurate, official and unofficial opcodes. Passes nestest and blargg's instruction, timing and interrupt tests
+- PPU : background, sprites, VBlank/NMI timing. Open bus not emulated
+- APU : 5 channels, frame counter, DMC DMA, audio output
+- Inputs : controller 1 and 2
+- Mappers : 0 (NROM) and 1 (MMC1)
 
 
 # Setup development environment

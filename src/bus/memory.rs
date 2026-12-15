@@ -18,7 +18,23 @@ pub struct Bus {
     controller_2_status: u8,
     cartridge: Rc<RefCell<Cartridge>>,
     pub interrupt: Rc<RefCell<Interrupt>>,
+
+    /// CPU cycles since power on
+    cycles: u64,
+    /// Master clock (21.477MHz): a CPU cycle is 12 ticks, a PPU dot is 4
+    master_clock: u64,
+    ppu_clock: u64,
+    /// Page written to $4014, copied to OAM on the next CPU read cycle
+    oam_dma_page: Option<u8>,
+    /// The DMC needs a sample byte, fetched on the next CPU read cycle
+    is_dmc_dma_pending: bool,
 }
+
+/// Master clock ticks of a CPU cycle spent before the memory access (read, write)
+const CYCLE_START_READ: u64 = 9;
+const CYCLE_START_WRITE: u64 = 7;
+const CPU_CYCLE: u64 = 12;
+const PPU_DOT: u64 = 4;
 
 impl Bus {
     /// Instantiate new Memory component
@@ -34,39 +50,112 @@ impl Bus {
             controller_1_status: 0,
             controller_2_status: 0,
             interrupt: _interrupt,
+            cycles: 0,
+            master_clock: 0,
+            ppu_clock: 0,
+            oam_dma_page: None,
+            is_dmc_dma_pending: false,
         }
     }
 
-    /// Read 16-bit little endian address from memory
-    pub fn read_rom_16(&mut self, address: u16) -> u16 {
-        let low = self.read_rom(address);
-        let high = self.read_rom(address.wrapping_add(1));
-        u16::from_le_bytes([low, high])
+    /// One CPU read cycle. Pending DMA transfers happen first: they halt the CPU on reads
+    pub fn cpu_read(&mut self, address: u16) -> u8 {
+        if self.oam_dma_page.is_some() || self.is_dmc_dma_pending {
+            self.process_dma();
+        }
+        self.start_cycle(CYCLE_START_READ);
+        let value = self.read_rom(address);
+        self.end_cycle(CYCLE_START_READ);
+        value
     }
 
-    /// Read 16-bit little endian address from memory without crossing memory page
-    ///
-    /// Used for zero page indirect addressing and the JMP ($xxFF) hardware bug.
-    pub fn read_rom_16_no_crossing_page(&mut self, address: u16) -> u16 {
-        let high_address = (address & 0xff00) | (address.wrapping_add(1) & 0x00ff);
-        let low = self.read_rom(address);
-        let high = self.read_rom(high_address);
-        u16::from_le_bytes([low, high])
+    /// One CPU write cycle
+    pub fn cpu_write(&mut self, address: u16, value: u8) {
+        self.start_cycle(CYCLE_START_WRITE);
+        self.write_rom(address, value);
+        self.end_cycle(CYCLE_START_WRITE);
     }
 
-    /// Clock the APU for one CPU cycle and serve the DMC memory reads.
-    ///
-    /// Returns the number of cycles the CPU is stalled by a DMC sample fetch.
-    pub fn tick_apu(&mut self) -> u32 {
+    /// First part of a CPU cycle, before the memory access: the APU is clocked and
+    /// the PPU runs until the access
+    fn start_cycle(&mut self, master_ticks: u64) {
+        self.cycles += 1;
         self.apu.next();
-        match self.apu.dmc.needs_sample() {
-            Some(address) => {
-                let value = self.read_rom(address);
-                self.apu.dmc.load_sample(value);
-                4
-            }
-            None => 0,
+        if self.apu.dmc.needs_sample().is_some() {
+            self.is_dmc_dma_pending = true;
         }
+        self.master_clock += master_ticks;
+        self.run_ppu();
+    }
+
+    /// Second part of a CPU cycle, after the memory access
+    fn end_cycle(&mut self, start_master_ticks: u64) {
+        self.master_clock += CPU_CYCLE - start_master_ticks;
+        self.run_ppu();
+    }
+
+    /// Run the PPU up to the master clock
+    fn run_ppu(&mut self) {
+        while self.ppu_clock + PPU_DOT <= self.master_clock {
+            self.ppu.next();
+            self.ppu_clock += PPU_DOT;
+        }
+    }
+
+    /// A CPU cycle with no memory access, while the CPU is halted by a DMA
+    fn idle_cycle(&mut self) {
+        self.start_cycle(CYCLE_START_READ);
+        self.end_cycle(CYCLE_START_READ);
+    }
+
+    /// DMA transfers: the CPU is halted while the APU/PPU keep running
+    fn process_dma(&mut self) {
+        // Halt cycle
+        self.idle_cycle();
+
+        if let Some(page) = self.oam_dma_page.take() {
+            // Reads happen on even cycles, writes on odd ones: align first
+            if self.cycles.is_multiple_of(2) {
+                self.idle_cycle();
+            }
+            let start = (page as u16) << 8;
+            for offset in 0..0x100u16 {
+                self.start_cycle(CYCLE_START_READ);
+                let value = self.read_rom(start | offset);
+                self.end_cycle(CYCLE_START_READ);
+                self.start_cycle(CYCLE_START_WRITE);
+                self.ppu.write_0x2004(value);
+                self.end_cycle(CYCLE_START_WRITE);
+            }
+        }
+
+        if self.is_dmc_dma_pending {
+            self.is_dmc_dma_pending = false;
+            if let Some(address) = self.apu.dmc.needs_sample() {
+                // Dummy and alignment cycles, then the sample read: 4 cycles in total
+                self.idle_cycle();
+                self.idle_cycle();
+                self.start_cycle(CYCLE_START_READ);
+                let value = self.read_rom(address);
+                self.end_cycle(CYCLE_START_READ);
+                self.apu.dmc.load_sample(value);
+            }
+        }
+    }
+
+    /// CPU cycles since power on
+    pub fn get_cycles(&self) -> u64 {
+        self.cycles
+    }
+
+    /// NMI line, driven by the PPU
+    pub fn nmi_line(&self) -> bool {
+        self.ppu.nmi_line()
+    }
+
+    /// IRQ line: APU (frame counter, DMC) or cartridge
+    pub fn irq_line(&self) -> bool {
+        self.apu.irq_line() || self.interrupt.borrow().is_irq_active()
     }
 
     /// Read memory without any side effect, for logs and debugging.
@@ -90,7 +179,7 @@ impl Bus {
     /// 0x4020 to 0x5fff : Cartridge space but for what ??
     /// 0x6000 to 0x7fff : Cartridge ram
     /// 0x8000 to 0xffff : Cartridge prg_rom
-    pub fn read_rom(&mut self, address: u16) -> u8 {
+    fn read_rom(&mut self, address: u16) -> u8 {
         match address {
             0..=0x1fff => self.internal_ram[(address % 0x800) as usize],
             0x2000..=0x3fff => {
@@ -136,7 +225,7 @@ impl Bus {
     /// 0x4020 to 0x5fff : Cartridge space but for what ??
     /// 0x6000 to 0x7fff : Cartridge ram
     /// 0x8000 to 0xffff : Cartridge prg_rom
-    pub fn write_rom(&mut self, address: u16, value: u8) -> u32 {
+    fn write_rom(&mut self, address: u16, value: u8) {
         match address {
             0..=0x1fff => self.internal_ram[(address % 0x800) as usize] = value,
             0x2000..=0x3fff => {
@@ -156,12 +245,7 @@ impl Bus {
             0x4000..=0x4017 => {
                 match address {
                     // OAMDMA
-                    0x4014 => {
-                        let start = ((value as usize) & 0x07) << 8; // internal RAM is mirrored every 0x800
-                        let end = start + 0x100 - 1;
-                        self.ppu.write_oamdma(&self.internal_ram[start..=end]);
-                        return 514;
-                    }
+                    0x4014 => self.oam_dma_page = Some(value),
                     // Save inputs 1 and 2
                     0x4016 => {
                         if value & 1 == 0 {
@@ -184,7 +268,6 @@ impl Bus {
                 .borrow_mut()
                 .write_prg_rom(address - 0x8000, value),
         }
-        0
     }
 
     /// Get xor CRC of zero page memory
