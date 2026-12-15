@@ -8,10 +8,10 @@ use std::rc::Rc;
 
 use super::interrupt::Interrupt;
 
-pub struct Bus<'a> {
+pub struct Bus {
     internal_ram: [u8; 0x800],
     pub apu: Apu,
-    pub ppu: Ppu<'a>,
+    pub ppu: Ppu,
     pub controller_1: Controller,
     pub controller_2: Controller,
     controller_1_status: u8,
@@ -20,12 +20,9 @@ pub struct Bus<'a> {
     pub interrupt: Rc<RefCell<Interrupt>>,
 }
 
-impl Bus<'_> {
+impl Bus {
     /// Instantiate new Memory component
-    pub fn new(
-        _sdl_context: Rc<RefCell<sdl2::Sdl>>,
-        _cartridge: Rc<RefCell<Cartridge>>,
-    ) -> Bus<'static> {
+    pub fn new(_sdl_context: Rc<RefCell<sdl2::Sdl>>, _cartridge: Rc<RefCell<Cartridge>>) -> Bus {
         let _interrupt = Rc::new(RefCell::new(Interrupt::new()));
         Bus {
             internal_ram: [0; 0x800], // 2kB or internal RAM
@@ -55,6 +52,19 @@ impl Bus<'_> {
         let low = self.read_rom(address);
         let high = self.read_rom(high_address);
         u16::from_le_bytes([low, high])
+    }
+
+    /// Read memory without any side effect, for logs and debugging.
+    ///
+    /// PPU, APU and controller registers are not read: their read has side effects.
+    pub fn peek(&self, address: u16) -> u8 {
+        match address {
+            0..=0x1fff => self.internal_ram[(address % 0x800) as usize],
+            0x2000..=0x3fff => self.ppu.peek_register(0x2000 + (address % 8)),
+            0x4000..=0x5fff => 0,
+            0x6000..=0x7fff => self.cartridge.borrow().read_ram(address - 0x6000),
+            0x8000..=0xffff => self.cartridge.borrow().read_prg_rom(address - 0x8000),
+        }
     }
 
     /// Lecture de la mémoire, à restucturer comme suit:

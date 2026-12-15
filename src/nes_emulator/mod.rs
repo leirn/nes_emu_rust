@@ -11,29 +11,29 @@ use std::io::BufReader;
 use std::io::BufWriter;
 use std::io::Write;
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 use crate::cartridge::Cartridge;
 use crate::cpu::instructions::INSTRUCTION_TABLE;
 use crate::cpu::opcodes::OPCODES;
 use crate::cpu::Cpu;
 
-pub struct NesEmulator<'a> {
+pub struct NesEmulator {
     pause: bool,
     is_test_mode: bool,
     pub sdl_context: Rc<RefCell<sdl2::Sdl>>,
     clock: clock::Clock,
     _cartridge: Rc<RefCell<Cartridge>>,
-    cpu: Cpu<'a>,
+    cpu: Cpu,
     lines: Vec<String>,
     line_index: usize,
     parity: bool,
-    log_activated: bool,
     log_file: Option<std::io::BufWriter<std::fs::File>>,
 }
 
-impl NesEmulator<'_> {
+impl NesEmulator {
     /// Instantiate the Emulator
-    pub fn new(rom_file: String) -> NesEmulator<'static> {
+    pub fn new(rom_file: String) -> NesEmulator {
         let _sdl_context = Rc::new(RefCell::new(sdl2::init().unwrap()));
         info!("SDL Context initialized");
 
@@ -45,25 +45,17 @@ impl NesEmulator<'_> {
             is_test_mode: false,
             sdl_context: _sdl_context,
             clock: clock::Clock::new(60), // 60 fps target
-            _cartridge: _cartridge,
+            _cartridge,
             cpu: _cpu,
             lines: vec![],
             line_index: 0,
             parity: false,
-            log_activated: false,
             log_file: None,
         }
     }
 
     /// Starts and runs the Emulator execution
     pub fn start(&mut self, entry_point: Option<u16>) {
-        self.log_activated = false;
-        if self.log_activated {
-            self.log_file = Some(BufWriter::new(
-                File::create(r#"C:\Users\lvromman\Documents\GitHub\nes_emu_rust\log.txt"#)
-                    .expect("Cannot create message"),
-            ));
-        }
         self.cpu.bus.apu.start();
         self.cpu.bus.ppu.start();
         self.cpu.start(entry_point);
@@ -100,24 +92,10 @@ impl NesEmulator<'_> {
                     self.check_test(cpu_status, ppu_status);
                 }
 
-                if self.log_activated
-                    && self.log_file.is_some()
-                    && self.cpu.get_remaining_cycles() == 0
-                {
+                if self.log_file.is_some() && self.cpu.get_remaining_cycles() == 0 {
                     let log = self.get_status_log();
-                    //self.log("{}", log);
-                    self.log_file
-                        .as_mut()
-                        .unwrap()
-                        .write_all(log.as_bytes())
-                        .unwrap();
-                    self.log_file.as_mut().unwrap().write_all(b"\n").unwrap();
-
-                    //if self.cpu.get_total_cycles() > 87529 {
-                    if self.clock.get_clock_count() > 10 {
-                        self.cpu.bus.ppu.print_primary_oam();
-                        self.cpu.bus.ppu.print_secondary_oam();
-                        std::process::exit(0);
+                    if let Some(log_file) = self.log_file.as_mut() {
+                        writeln!(log_file, "{}", log).expect("Cannot write execution log");
                     }
                 }
 
@@ -223,19 +201,23 @@ impl NesEmulator<'_> {
         let cpu_status = self.cpu.get_status();
         let ppu_status = self.cpu.bus.ppu.get_status();
         let ppu_full_status = self.cpu.bus.ppu.get_ppustatus_as_string();
-        let opcode = self.cpu.bus.read_rom(cpu_status.program_counter);
+        let opcode = self.cpu.bus.peek(cpu_status.program_counter);
         let mut opcode_arg_1 = "  ".to_string();
         let mut opcode_arg_2 = "  ".to_string();
         if OPCODES[&opcode].len > 1 {
             opcode_arg_1 = format!(
                 "{:02x}",
-                self.cpu.bus.read_rom(cpu_status.program_counter + 1)
+                self.cpu
+                    .bus
+                    .peek(cpu_status.program_counter.wrapping_add(1))
             );
         }
         if OPCODES[&opcode].len > 2 {
             opcode_arg_2 = format!(
                 "{:02x}",
-                self.cpu.bus.read_rom(cpu_status.program_counter + 2)
+                self.cpu
+                    .bus
+                    .peek(cpu_status.program_counter.wrapping_add(2))
             );
         }
 
@@ -246,7 +228,7 @@ impl NesEmulator<'_> {
             opcode,
             opcode_arg_1,
             opcode_arg_2,
-            INSTRUCTION_TABLE[opcode as usize].get_syntax(&mut self.cpu),
+            INSTRUCTION_TABLE[opcode as usize].get_syntax(&self.cpu),
             cpu_status.accumulator,
             cpu_status.x_register,
             cpu_status.y_register,
@@ -258,6 +240,12 @@ impl NesEmulator<'_> {
             zero_page_xor,
             ppu_full_status,
         )
+    }
+
+    /// Write the CPU execution log (one line per instruction) into the given file
+    pub fn set_log_file(&mut self, file_name: &str) {
+        let file = File::create(file_name).expect("Cannot create log file");
+        self.log_file = Some(BufWriter::new(file));
     }
 
     /// Toggles pause on the emulator execution
@@ -284,19 +272,23 @@ impl NesEmulator<'_> {
         let current_line = self.lines[self.line_index].clone();
         self.line_index += 1;
 
-        let opcode = self.cpu.bus.read_rom(cpu_status.program_counter);
+        let opcode = self.cpu.bus.peek(cpu_status.program_counter);
         let mut opcode_arg_1 = "  ".to_string();
         let mut opcode_arg_2 = "  ".to_string();
         if OPCODES[&opcode].len > 1 {
             opcode_arg_1 = format!(
                 "{:02x}",
-                self.cpu.bus.read_rom(cpu_status.program_counter + 1)
+                self.cpu
+                    .bus
+                    .peek(cpu_status.program_counter.wrapping_add(1))
             );
         }
         if OPCODES[&opcode].len > 2 {
             opcode_arg_2 = format!(
                 "{:02x}",
-                self.cpu.bus.read_rom(cpu_status.program_counter + 2)
+                self.cpu
+                    .bus
+                    .peek(cpu_status.program_counter.wrapping_add(2))
             );
         }
 
@@ -307,7 +299,7 @@ impl NesEmulator<'_> {
             opcode,
             opcode_arg_1,
             opcode_arg_2,
-            INSTRUCTION_TABLE[opcode as usize].get_syntax(&mut self.cpu),
+            INSTRUCTION_TABLE[opcode as usize].get_syntax(&self.cpu),
             cpu_status.accumulator,
             cpu_status.x_register,
             cpu_status.y_register,
@@ -344,14 +336,20 @@ struct LogFileLine {
     pub line: u16,
 }
 
+// Regexes used to parse reference logs, compiled once
+static REGISTERS_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"A:(?P<A>[0-9A-Fa-f]{2}) X:(?P<X>[0-9A-Fa-f]{2}) Y:(?P<Y>[0-9A-Fa-f]{2}) P:(?P<P>[0-9A-Fa-f]{2}) SP:(?P<SP>[0-9A-Fa-f]{2})").unwrap()
+});
+static CYCLES_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"CYC:(?P<CYC>[0-9A-Fa-f]+)").unwrap());
+static PPU_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"PPU:[ ]*([0-9]+),[ ]*([0-9]+)").unwrap());
+
 impl LogFileLine {
     fn new(line: &str) -> LogFileLine {
-        let re = Regex::new(r"A:(?P<A>[0-9A-Fa-f]{2}) X:(?P<X>[0-9A-Fa-f]{2}) Y:(?P<Y>[0-9A-Fa-f]{2}) P:(?P<P>[0-9A-Fa-f]{2}) SP:(?P<SP>[0-9A-Fa-f]{2})").unwrap();
-        let result1 = re.captures(line).unwrap();
-        let re = Regex::new(r"CYC:(?P<CYC>[0-9A-Fa-f]+)").unwrap();
-        let result2 = re.captures(line).unwrap();
-        let re = Regex::new(r"PPU:[ ]*([0-9]+),[ ]*([0-9]+)").unwrap();
-        let result3 = re.captures(line).unwrap();
+        let result1 = REGISTERS_REGEX.captures(line).unwrap();
+        let result2 = CYCLES_REGEX.captures(line).unwrap();
+        let result3 = PPU_REGEX.captures(line).unwrap();
 
         LogFileLine {
             _opcode: 0,
@@ -361,9 +359,9 @@ impl LogFileLine {
             x_register: u8::from_str_radix(&result1["X"], 16).unwrap(),
             y_register: u8::from_str_radix(&result1["Y"], 16).unwrap(),
             status_register: u8::from_str_radix(&result1["P"], 16).unwrap(),
-            total_cycles: result2["CYC"].to_string().parse::<u32>().unwrap(),
-            line: result3[1].to_string().parse::<u16>().unwrap(),
-            col: result3[2].to_string().parse::<u16>().unwrap(),
+            total_cycles: result2["CYC"].parse::<u32>().unwrap(),
+            line: result3[1].parse::<u16>().unwrap(),
+            col: result3[2].parse::<u16>().unwrap(),
         }
     }
 }

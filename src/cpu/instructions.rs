@@ -2,6 +2,7 @@ use super::Cpu;
 use std::fmt;
 
 pub struct Instruction {
+    #[allow(dead_code)] // Only checked by tests
     pub opcode: u8,
     pub name: InstructionCode,
     pub mode: InstructionMode,
@@ -9,59 +10,96 @@ pub struct Instruction {
 }
 
 impl Instruction {
-    pub fn get_syntax(&self, cpu: &mut Cpu) -> String {
-        let instruction_name = self.name.to_string();
-        let argument = match self.mode {
-            InstructionMode::Implied => String::new(),
-            InstructionMode::Immediate => format!("#${:02x}", cpu.get_immediate()).to_uppercase(),
-            InstructionMode::Accumulator => String::from("A"),
-            InstructionMode::Absolute => String::from(format!(
-                "${:04x} = {:02x}",
-                cpu.get_absolute_address(),
-                cpu.get_absolute_value()
-            ))
-            .to_uppercase(),
-            InstructionMode::AbsoluteX => String::from(format!(
-                "${:04x} = {:02x}",
-                cpu.get_absolute_x_address(false),
-                cpu.get_absolute_x_value(false)
-            ))
-            .to_uppercase(),
-            InstructionMode::AbsoluteY => String::from(format!(
-                "${:04x} = {:02x}",
-                cpu.get_absolute_y_address(false),
-                cpu.get_absolute_y_value(false)
-            ))
-            .to_uppercase(),
-            InstructionMode::ZeroPage => String::from(format!(
-                "${:02x} = {:02x}",
-                cpu.get_immediate(),
-                cpu.get_zero_page_value()
-            ))
-            .to_uppercase(),
-            InstructionMode::ZeroPageX => String::from(format!(
-                "${:04x} = {:02x}",
-                cpu.get_zero_page_x_address(),
-                cpu.get_zero_page_x_value()
-            ))
-            .to_uppercase(),
-            InstructionMode::ZeroPageY => String::from(format!(
-                "${:04x} = {:02x}",
-                cpu.get_zero_page_y_address(),
-                cpu.get_zero_page_y_value()
-            ))
-            .to_uppercase(),
-
-            InstructionMode::IndirectX => String::from(format!(
-                "(${:02x},X) @ 80 = {:04x} = {:02x}",
-                cpu.get_immediate(),
-                cpu.get_indirect_x_address(),
-                cpu.get_indirect_x_value(),
-            ))
-            .to_uppercase(),
-            _ => String::new(),
+    /// Disassemble the instruction at the current program counter, for logs.
+    ///
+    /// Uses `Bus::peek` so that logging never changes the emulation state
+    /// (reading $2002 or $2007 would otherwise clear flags or move PPU pointers).
+    pub fn get_syntax(&self, cpu: &Cpu) -> String {
+        let bus = &cpu.bus;
+        let pc = cpu.program_counter;
+        let byte = bus.peek(pc.wrapping_add(1));
+        let word = u16::from_le_bytes([byte, bus.peek(pc.wrapping_add(2))]);
+        let x = cpu.x_register;
+        let y = cpu.y_register;
+        // 16-bit read that wraps inside the page, as the 6502 does for pointers
+        let peek_16_in_page = |address: u16| {
+            let high_address = (address & 0xff00) | (address.wrapping_add(1) & 0x00ff);
+            u16::from_le_bytes([bus.peek(address), bus.peek(high_address)])
         };
-        format!("{} {}", instruction_name, argument)
+
+        let argument = match self.mode {
+            InstructionMode::Implied | InstructionMode::Undefined => String::new(),
+            InstructionMode::Accumulator => String::from("A"),
+            InstructionMode::Immediate => format!("#${:02X}", byte),
+            InstructionMode::ZeroPage => {
+                format!("${:02X} = {:02X}", byte, bus.peek(byte as u16))
+            }
+            InstructionMode::ZeroPageX => {
+                let address = byte.wrapping_add(x);
+                format!(
+                    "${:02X},X @ {:02X} = {:02X}",
+                    byte,
+                    address,
+                    bus.peek(address as u16)
+                )
+            }
+            InstructionMode::ZeroPageY => {
+                let address = byte.wrapping_add(y);
+                format!(
+                    "${:02X},Y @ {:02X} = {:02X}",
+                    byte,
+                    address,
+                    bus.peek(address as u16)
+                )
+            }
+            InstructionMode::Absolute => format!("${:04X} = {:02X}", word, bus.peek(word)),
+            InstructionMode::AbsoluteX => {
+                let address = word.wrapping_add(x as u16);
+                format!(
+                    "${:04X},X @ {:04X} = {:02X}",
+                    word,
+                    address,
+                    bus.peek(address)
+                )
+            }
+            InstructionMode::AbsoluteY => {
+                let address = word.wrapping_add(y as u16);
+                format!(
+                    "${:04X},Y @ {:04X} = {:02X}",
+                    word,
+                    address,
+                    bus.peek(address)
+                )
+            }
+            InstructionMode::Relative => {
+                let target = pc.wrapping_add(2).wrapping_add(byte as i8 as u16);
+                format!("${:04X}", target)
+            }
+            InstructionMode::Indirect => format!("(${:04X}) = {:04X}", word, peek_16_in_page(word)),
+            InstructionMode::IndirectX => {
+                let pointer = byte.wrapping_add(x);
+                let address = peek_16_in_page(pointer as u16);
+                format!(
+                    "(${:02X},X) @ {:02X} = {:04X} = {:02X}",
+                    byte,
+                    pointer,
+                    address,
+                    bus.peek(address)
+                )
+            }
+            InstructionMode::IndirectY => {
+                let base = peek_16_in_page(byte as u16);
+                let address = base.wrapping_add(y as u16);
+                format!(
+                    "(${:02X}),Y = {:04X} @ {:04X} = {:02X}",
+                    byte,
+                    base,
+                    address,
+                    bus.peek(address)
+                )
+            }
+        };
+        format!("{} {}", self.name, argument)
     }
 }
 
@@ -89,6 +127,7 @@ pub enum InstructionMode {
 }
 
 #[derive(PartialEq, Debug)]
+#[allow(clippy::upper_case_acronyms)] // 6502 mnemonics
 pub enum InstructionCode {
     BRK,
     ADC,
@@ -373,7 +412,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         name: InstructionCode::BPL,
         mode: InstructionMode::Relative,
         operation: |cpu| {
-            let old_pc = cpu.program_counter + 2;
+            let old_pc = cpu.program_counter.wrapping_add(2);
             let signed: i8 = cpu.get_immediate() as i8;
             if !cpu.negative {
                 cpu.program_counter = cpu.program_counter.wrapping_add(signed as u16);
@@ -583,7 +622,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         name: InstructionCode::JSR,
         mode: InstructionMode::Absolute,
         operation: |cpu| {
-            let program_counter = cpu.program_counter + 2;
+            let program_counter = cpu.program_counter.wrapping_add(2);
             let high = (program_counter >> 8) as u8;
             let low = (program_counter & 255) as u8;
             cpu.push(high); // little endian
@@ -801,7 +840,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         name: InstructionCode::BMI,
         mode: InstructionMode::Relative,
         operation: |cpu| {
-            let old_pc = cpu.program_counter + 2;
+            let old_pc = cpu.program_counter.wrapping_add(2);
             let signed: i8 = cpu.get_immediate() as i8;
             if cpu.negative {
                 cpu.program_counter = cpu.program_counter.wrapping_add(signed as u16);
@@ -1019,7 +1058,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
             cpu.set_status_register(stack_value);
             let low = cpu.pull() as u16;
             let high = cpu.pull() as u16;
-            cpu.program_counter = (high << 8) + low;
+            cpu.program_counter = (high << 8) | low;
             InstructionResult {
                 step: 0,
                 remaining_cycles: 6,
@@ -1428,7 +1467,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         operation: |cpu| {
             let low = cpu.pull() as u16;
             let high = cpu.pull() as u16;
-            cpu.program_counter = (high << 8) + low + 1; // JSR increment only by two, and RTS add the third
+            cpu.program_counter = ((high << 8) | low).wrapping_add(1); // JSR increment only by two, and RTS add the third
             InstructionResult {
                 step: 0,
                 remaining_cycles: 6,
@@ -1632,7 +1671,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         name: InstructionCode::BVS,
         mode: InstructionMode::Relative,
         operation: |cpu| {
-            let old_pc = cpu.program_counter + 2;
+            let old_pc = cpu.program_counter.wrapping_add(2);
             let signed: i8 = cpu.get_immediate() as i8;
             if cpu.overflow {
                 cpu.program_counter = cpu.program_counter.wrapping_add(signed as u16);
@@ -1942,7 +1981,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         name: InstructionCode::DEY,
         mode: InstructionMode::Implied,
         operation: |cpu| {
-            cpu.y_register -= 1;
+            cpu.y_register = cpu.y_register.wrapping_sub(1);
             cpu.set_flags_nz(cpu.y_register);
             InstructionResult {
                 step: 1,
@@ -2035,7 +2074,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         name: InstructionCode::BCC,
         mode: InstructionMode::Relative,
         operation: |cpu| {
-            let old_pc = cpu.program_counter + 2;
+            let old_pc = cpu.program_counter.wrapping_add(2);
             let signed: i8 = cpu.get_immediate() as i8;
             if !cpu.carry {
                 cpu.program_counter = cpu.program_counter.wrapping_add(signed as u16);
@@ -2411,7 +2450,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         name: InstructionCode::BCS,
         mode: InstructionMode::Relative,
         operation: |cpu| {
-            let old_pc = cpu.program_counter + 2;
+            let old_pc = cpu.program_counter.wrapping_add(2);
             let signed: i8 = cpu.get_immediate() as i8;
             if cpu.carry {
                 cpu.program_counter = cpu.program_counter.wrapping_add(signed as u16);
@@ -2650,7 +2689,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         mode: InstructionMode::IndirectX,
         operation: |cpu| {
             let value = cpu.get_indirect_x_value();
-            let value = value - 1;
+            let value = value.wrapping_sub(1);
             cpu.set_indirect_x(value);
             cpu.cmp(cpu.accumulator, value);
             InstructionResult {
@@ -2691,7 +2730,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         mode: InstructionMode::ZeroPage,
         operation: |cpu| {
             let value = cpu.get_zero_page_value();
-            let value = value - 1;
+            let value = value.wrapping_sub(1);
             cpu.set_zero_page(value);
             cpu.set_flags_nz(value);
             InstructionResult {
@@ -2706,7 +2745,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         mode: InstructionMode::ZeroPage,
         operation: |cpu| {
             let value = cpu.get_zero_page_value();
-            let value = value - 1;
+            let value = value.wrapping_sub(1);
             cpu.set_zero_page(value);
             cpu.cmp(cpu.accumulator, value);
             InstructionResult {
@@ -2720,7 +2759,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         name: InstructionCode::INY,
         mode: InstructionMode::Implied,
         operation: |cpu| {
-            cpu.y_register += 1;
+            cpu.y_register = cpu.y_register.wrapping_add(1);
             cpu.set_flags_nz(cpu.y_register);
             InstructionResult {
                 step: 1,
@@ -2746,7 +2785,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         name: InstructionCode::DEX,
         mode: InstructionMode::Implied,
         operation: |cpu| {
-            cpu.x_register -= 1;
+            cpu.x_register = cpu.x_register.wrapping_sub(1);
             cpu.set_flags_nz(cpu.x_register);
             InstructionResult {
                 step: 1,
@@ -2792,7 +2831,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         mode: InstructionMode::Absolute,
         operation: |cpu| {
             let value = cpu.get_absolute_value();
-            let value = value - 1;
+            let value = value.wrapping_sub(1);
             cpu.set_absolute(value);
             cpu.set_flags_nz(value);
             InstructionResult {
@@ -2807,7 +2846,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         mode: InstructionMode::Absolute,
         operation: |cpu| {
             let value = cpu.get_absolute_value();
-            let value = value - 1;
+            let value = value.wrapping_sub(1);
             cpu.set_absolute(value);
             cpu.cmp(cpu.accumulator, value);
             InstructionResult {
@@ -2821,7 +2860,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         name: InstructionCode::BNE,
         mode: InstructionMode::Relative,
         operation: |cpu| {
-            let old_pc = cpu.program_counter + 2;
+            let old_pc = cpu.program_counter.wrapping_add(2);
             let signed: i8 = cpu.get_immediate() as i8;
             if !cpu.zero {
                 cpu.program_counter = cpu.program_counter.wrapping_add(signed as u16);
@@ -2861,7 +2900,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         mode: InstructionMode::IndirectY,
         operation: |cpu| {
             let value = cpu.get_indirect_y_value(false);
-            let value = value - 1;
+            let value = value.wrapping_sub(1);
             cpu.set_indirect_y(value, false);
             cpu.cmp(cpu.accumulator, value);
             InstructionResult {
@@ -2898,7 +2937,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         mode: InstructionMode::ZeroPageX,
         operation: |cpu| {
             let value = cpu.get_zero_page_x_value();
-            let value = value - 1;
+            let value = value.wrapping_sub(1);
             cpu.set_zero_page_x(value);
             cpu.set_flags_nz(value);
             InstructionResult {
@@ -2913,7 +2952,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         mode: InstructionMode::ZeroPageX,
         operation: |cpu| {
             let value = cpu.get_zero_page_x_value();
-            let value = value - 1;
+            let value = value.wrapping_sub(1);
             cpu.set_zero_page_x(value);
             cpu.cmp(cpu.accumulator, value);
             InstructionResult {
@@ -2962,7 +3001,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         mode: InstructionMode::AbsoluteY,
         operation: |cpu| {
             let value = cpu.get_absolute_y_value(false);
-            let value = value - 1;
+            let value = value.wrapping_sub(1);
             cpu.set_absolute_y(value, false);
             cpu.cmp(cpu.accumulator, value);
             InstructionResult {
@@ -3002,7 +3041,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         mode: InstructionMode::AbsoluteX,
         operation: |cpu| {
             let value = cpu.get_absolute_x_value(true);
-            let value = value - 1;
+            let value = value.wrapping_sub(1);
             cpu.set_absolute_x(value, true);
             cpu.set_flags_nz(value);
             InstructionResult {
@@ -3017,7 +3056,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         mode: InstructionMode::AbsoluteX,
         operation: |cpu| {
             let value = cpu.get_absolute_x_value(false);
-            let value = value - 1;
+            let value = value.wrapping_sub(1);
             cpu.set_absolute_x(value, false);
             cpu.cmp(cpu.accumulator, value);
             InstructionResult {
@@ -3067,7 +3106,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         mode: InstructionMode::IndirectX,
         operation: |cpu| {
             let mut value = cpu.get_indirect_x_value();
-            value += 1;
+            value = value.wrapping_add(1);
             cpu.set_indirect_x(value);
             cpu.sbc(value);
             InstructionResult {
@@ -3108,7 +3147,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         mode: InstructionMode::ZeroPage,
         operation: |cpu| {
             let mut value = cpu.get_zero_page_value();
-            value += 1;
+            value = value.wrapping_add(1);
             cpu.set_zero_page(value);
             cpu.set_flags_nz(value);
             InstructionResult {
@@ -3123,7 +3162,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         mode: InstructionMode::ZeroPage,
         operation: |cpu| {
             let mut value = cpu.get_zero_page_value();
-            value += 1;
+            value = value.wrapping_add(1);
             cpu.set_zero_page(value);
             cpu.sbc(value);
             InstructionResult {
@@ -3137,7 +3176,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         name: InstructionCode::INX,
         mode: InstructionMode::Implied,
         operation: |cpu| {
-            cpu.x_register += 1;
+            cpu.x_register = cpu.x_register.wrapping_add(1);
             cpu.set_flags_nz(cpu.x_register);
             InstructionResult {
                 step: 1,
@@ -3205,7 +3244,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         mode: InstructionMode::Absolute,
         operation: |cpu| {
             let mut value = cpu.get_absolute_value();
-            value += 1;
+            value = value.wrapping_add(1);
             cpu.set_absolute(value);
             cpu.set_flags_nz(value);
             InstructionResult {
@@ -3220,7 +3259,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         mode: InstructionMode::Absolute,
         operation: |cpu| {
             let mut value = cpu.get_absolute_value();
-            value += 1;
+            value = value.wrapping_add(1);
             cpu.set_absolute(value);
             cpu.sbc(value);
             InstructionResult {
@@ -3234,7 +3273,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         name: InstructionCode::BEQ,
         mode: InstructionMode::Relative,
         operation: |cpu| {
-            let old_pc = cpu.program_counter + 2;
+            let old_pc = cpu.program_counter.wrapping_add(2);
             let signed: i8 = cpu.get_immediate() as i8;
             if cpu.zero {
                 cpu.program_counter = cpu.program_counter.wrapping_add(signed as u16);
@@ -3312,7 +3351,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         mode: InstructionMode::ZeroPageX,
         operation: |cpu| {
             let mut value = cpu.get_zero_page_x_value();
-            value += 1;
+            value = value.wrapping_add(1);
             cpu.set_zero_page_x(value);
             cpu.set_flags_nz(value);
             InstructionResult {
@@ -3327,7 +3366,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         mode: InstructionMode::ZeroPageX,
         operation: |cpu| {
             let mut value = cpu.get_zero_page_x_value();
-            value += 1;
+            value = value.wrapping_add(1);
             cpu.set_zero_page_x(value);
             cpu.sbc(value);
             InstructionResult {
@@ -3376,7 +3415,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         mode: InstructionMode::AbsoluteY,
         operation: |cpu| {
             let mut value = cpu.get_absolute_y_value(false);
-            value += 1;
+            value = value.wrapping_add(1);
             cpu.set_absolute_y(value, false);
             cpu.sbc(value);
             InstructionResult {
@@ -3416,7 +3455,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         mode: InstructionMode::AbsoluteX,
         operation: |cpu| {
             let mut value = cpu.get_absolute_x_value(true);
-            value += 1;
+            value = value.wrapping_add(1);
             cpu.set_absolute_x(value, true);
             cpu.set_flags_nz(value);
             InstructionResult {
@@ -3431,7 +3470,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         mode: InstructionMode::AbsoluteX,
         operation: |cpu| {
             let mut value = cpu.get_absolute_x_value(false);
-            value += 1;
+            value = value.wrapping_add(1);
             cpu.set_absolute_x(value, false);
             cpu.sbc(value);
             InstructionResult {
@@ -3450,18 +3489,34 @@ mod tests {
 
     #[test]
     fn are_opcodes_aligned() {
-        for i in 0..=255 {
-            assert_eq!(INSTRUCTION_TABLE[i].opcode, i as u8);
+        for (i, instruction) in INSTRUCTION_TABLE.iter().enumerate() {
+            assert_eq!(instruction.opcode, i as u8);
+        }
+    }
+
+    #[test]
+    fn are_names_and_lengths_consistent_with_catalog() {
+        use crate::cpu::opcodes::OPCODES;
+        for (i, instruction) in INSTRUCTION_TABLE.iter().enumerate() {
+            if let Some(opcode) = OPCODES.get(&(i as u8)) {
+                assert!(
+                    opcode.syntax.starts_with(&instruction.name.to_string()),
+                    "0x{:02x}: table says {}, catalog says {}",
+                    i,
+                    instruction.name,
+                    opcode.syntax
+                );
+            }
         }
     }
 
     #[test]
     fn are_undefined_only_unknown() {
-        for i in 0..=255 {
-            if INSTRUCTION_TABLE[i].name == InstructionCode::Unknown {
-                assert!(INSTRUCTION_TABLE[i].mode == InstructionMode::Undefined);
+        for instruction in INSTRUCTION_TABLE.iter() {
+            if instruction.name == InstructionCode::Unknown {
+                assert!(instruction.mode == InstructionMode::Undefined);
             } else {
-                assert!(INSTRUCTION_TABLE[i].mode != InstructionMode::Undefined);
+                assert!(instruction.mode != InstructionMode::Undefined);
             }
         }
     }

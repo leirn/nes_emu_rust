@@ -22,9 +22,9 @@ pub struct Status {
     pub total_cycles: u32,
 }
 
-pub struct Cpu<'a> {
+pub struct Cpu {
     // Access to BUS
-    pub bus: Bus<'a>,
+    pub bus: Bus,
 
     // Registers
     accumulator: u8,
@@ -49,11 +49,8 @@ pub struct Cpu<'a> {
     compteur: u32,
 }
 
-impl Cpu<'_> {
-    pub fn new(
-        _sdl_context: Rc<RefCell<sdl2::Sdl>>,
-        _cartridge: Rc<RefCell<Cartridge>>,
-    ) -> Cpu<'static> {
+impl Cpu {
+    pub fn new(_sdl_context: Rc<RefCell<sdl2::Sdl>>, _cartridge: Rc<RefCell<Cartridge>>) -> Cpu {
         Cpu {
             bus: Bus::new(_sdl_context, _cartridge),
             accumulator: 0,
