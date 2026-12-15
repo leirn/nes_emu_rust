@@ -98,12 +98,11 @@ blargg_test!(
 blargg_test!(
     instr_timing_1_instr_timing,
     "instr_timing/rom_singles/1-instr_timing",
-    ignore = "cycle timing needs a cycle accurate CPU (#21) and the APU (#3)"
+    ignore = "unofficial opcodes not implemented (0x0B ANC...), then cycle timing (#21)"
 );
 blargg_test!(
     instr_timing_2_branch_timing,
-    "instr_timing/rom_singles/2-branch_timing",
-    ignore = "cycle timing needs a cycle accurate CPU (#21) and the APU (#3)"
+    "instr_timing/rom_singles/2-branch_timing"
 );
 blargg_test!(
     instr_misc_01_abs_x_wrap,
@@ -126,7 +125,7 @@ blargg_test!(
 blargg_test!(
     cpu_interrupts_v2_1_cli_latency,
     "cpu_interrupts_v2/rom_singles/1-cli_latency",
-    ignore = "APU frame IRQ not implemented yet (#3)"
+    ignore = "IRQ latency after CLI needs a cycle accurate CPU (#21)"
 );
 blargg_test!(
     cpu_interrupts_v2_2_nmi_and_brk,
@@ -195,46 +194,17 @@ blargg_test!(
     "ppu_vbl_nmi/rom_singles/10-even_odd_timing",
     ignore = "VBL/NMI timing needs a cycle accurate CPU (#21)"
 );
-blargg_test!(
-    apu_test_1_len_ctr,
-    "apu_test/rom_singles/1-len_ctr",
-    ignore = "APU not implemented yet (#3)"
-);
-blargg_test!(
-    apu_test_2_len_table,
-    "apu_test/rom_singles/2-len_table",
-    ignore = "APU not implemented yet (#3)"
-);
-blargg_test!(
-    apu_test_3_irq_flag,
-    "apu_test/rom_singles/3-irq_flag",
-    ignore = "APU not implemented yet (#3)"
-);
-blargg_test!(
-    apu_test_4_jitter,
-    "apu_test/rom_singles/4-jitter",
-    ignore = "APU not implemented yet (#3)"
-);
-blargg_test!(
-    apu_test_5_len_timing,
-    "apu_test/rom_singles/5-len_timing",
-    ignore = "APU not implemented yet (#3)"
-);
+blargg_test!(apu_test_1_len_ctr, "apu_test/rom_singles/1-len_ctr");
+blargg_test!(apu_test_2_len_table, "apu_test/rom_singles/2-len_table");
+blargg_test!(apu_test_3_irq_flag, "apu_test/rom_singles/3-irq_flag");
+blargg_test!(apu_test_4_jitter, "apu_test/rom_singles/4-jitter");
+blargg_test!(apu_test_5_len_timing, "apu_test/rom_singles/5-len_timing");
 blargg_test!(
     apu_test_6_irq_flag_timing,
-    "apu_test/rom_singles/6-irq_flag_timing",
-    ignore = "APU not implemented yet (#3)"
+    "apu_test/rom_singles/6-irq_flag_timing"
 );
-blargg_test!(
-    apu_test_7_dmc_basics,
-    "apu_test/rom_singles/7-dmc_basics",
-    ignore = "APU not implemented yet (#3)"
-);
-blargg_test!(
-    apu_test_8_dmc_rates,
-    "apu_test/rom_singles/8-dmc_rates",
-    ignore = "APU not implemented yet (#3)"
-);
+blargg_test!(apu_test_7_dmc_basics, "apu_test/rom_singles/7-dmc_basics");
+blargg_test!(apu_test_8_dmc_rates, "apu_test/rom_singles/8-dmc_rates");
 blargg_test!(
     cpu_dummy_writes_cpu_dummy_writes_oam,
     "cpu_dummy_writes/cpu_dummy_writes_oam",
@@ -272,20 +242,16 @@ blargg_test!(
 blargg_test!(
     mmc1_instr_timing,
     "instr_timing/instr_timing",
-    ignore = "cycle timing needs a cycle accurate CPU (#21) and the APU (#3)"
+    ignore = "unofficial opcodes not implemented (0x0B ANC...), then cycle timing (#21)"
 );
 blargg_test!(
     mmc1_cpu_interrupts,
     "cpu_interrupts_v2/cpu_interrupts",
-    ignore = "APU frame IRQ (#3) and interrupt timing (#21)"
+    ignore = "interrupt timing needs a cycle accurate CPU (#21)"
 );
 blargg_test!(
     mmc1_ppu_vbl_nmi,
     "ppu_vbl_nmi/ppu_vbl_nmi",
     ignore = "VBL/NMI timing needs a cycle accurate CPU (#21)"
 );
-blargg_test!(
-    mmc1_apu_test,
-    "apu_test/apu_test",
-    ignore = "APU not implemented yet (#3)"
-);
+blargg_test!(mmc1_apu_test, "apu_test/apu_test");

@@ -26,7 +26,7 @@ impl Bus {
         let _interrupt = Rc::new(RefCell::new(Interrupt::new()));
         Bus {
             internal_ram: [0; 0x800], // 2kB or internal RAM
-            apu: Apu::new(_sdl_context.clone(), _interrupt.clone()),
+            apu: Apu::new(_sdl_context.clone()),
             ppu: Ppu::new(_sdl_context.clone(), _cartridge.clone(), _interrupt.clone()),
             cartridge: _cartridge,
             controller_1: Controller::new(),
@@ -52,6 +52,21 @@ impl Bus {
         let low = self.read_rom(address);
         let high = self.read_rom(high_address);
         u16::from_le_bytes([low, high])
+    }
+
+    /// Clock the APU for one CPU cycle and serve the DMC memory reads.
+    ///
+    /// Returns the number of cycles the CPU is stalled by a DMC sample fetch.
+    pub fn tick_apu(&mut self) -> u32 {
+        self.apu.next();
+        match self.apu.dmc.needs_sample() {
+            Some(address) => {
+                let value = self.read_rom(address);
+                self.apu.dmc.load_sample(value);
+                4
+            }
+            None => 0,
+        }
     }
 
     /// Read memory without any side effect, for logs and debugging.

@@ -90,6 +90,11 @@ impl Cpu {
         self.remaining_cycles = 7 - 1;
     }
 
+    /// Delay the CPU, e.g. while the DMC reads a sample from memory
+    pub fn stall(&mut self, cycles: u32) {
+        self.remaining_cycles += cycles;
+    }
+
     /// Reset button: reload PC from the reset vector, SP decreases by 3, interrupts disabled
     pub fn reset(&mut self) {
         self.program_counter = self.bus.read_rom_16(0xfffc);

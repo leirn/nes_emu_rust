@@ -27,7 +27,6 @@ pub struct NesEmulator {
     cpu: Cpu,
     lines: Vec<String>,
     line_index: usize,
-    parity: bool,
     log_file: Option<std::io::BufWriter<std::fs::File>>,
     is_test_finished: bool,
 }
@@ -50,7 +49,6 @@ impl NesEmulator {
             cpu: _cpu,
             lines: vec![],
             line_index: 0,
-            parity: false,
             log_file: None,
             is_test_finished: false,
         }
@@ -70,24 +68,22 @@ impl NesEmulator {
     ///
     /// Returns true when a frame has just been completed.
     pub fn step(&mut self) -> bool {
-        if self.cpu.bus.interrupt.borrow_mut().check_and_clear_nmi() {
-            self.cpu.nmi();
+        // Interrupts are taken between two instructions
+        if self.cpu.get_remaining_cycles() == 0 {
+            if self.cpu.bus.interrupt.borrow_mut().check_and_clear_nmi() {
+                self.cpu.nmi();
+            } else if !self.cpu.get_interrupt_flag() && self.is_irq_line_active() {
+                self.cpu.irq();
+            }
         }
-        if !self.cpu.get_interrupt_flag()
-            && self.cpu.bus.interrupt.borrow_mut().check_and_clear_irq()
-        {
-            self.cpu.irq();
-        }
-        if self.parity {
-            self.cpu.bus.apu.next();
+        let stall_cycles = self.cpu.bus.tick_apu();
+        if stall_cycles > 0 {
+            self.cpu.stall(stall_cycles);
         }
         self.cpu.next();
         self.cpu.bus.ppu.next();
         self.cpu.bus.ppu.next();
         self.cpu.bus.ppu.next();
-
-        // Odd or even cycle. Needed to trigger the apu one every two cpu cycles.
-        self.parity = !self.parity;
 
         if self.is_test_mode && self.cpu.get_remaining_cycles() == 0 {
             let cpu_status = self.cpu.get_status();
@@ -107,6 +103,11 @@ impl NesEmulator {
             .interrupt
             .borrow_mut()
             .check_and_clear_frame_updated()
+    }
+
+    /// IRQ is level triggered: it stays active until the APU or the mapper acknowledges it
+    fn is_irq_line_active(&mut self) -> bool {
+        self.cpu.bus.apu.irq_line() || self.cpu.bus.interrupt.borrow_mut().check_and_clear_irq()
     }
 
     /// Run until the end of the current frame. Returns false if the reference log test ended
@@ -176,6 +177,27 @@ impl NesEmulator {
             .to_string()
     }
 
+    /// Keep the emulation at the NES speed.
+    ///
+    /// With sound, the audio device sets the pace: wait while more than ~2 frames of
+    /// audio are queued. This keeps sound and image in sync without drift.
+    /// Without sound, the clock targets 60 frames per second.
+    fn wait_for_next_frame(&mut self) {
+        const MAX_QUEUED_SAMPLES: u32 = 2 * 735; // 2 frames at 44.1kHz
+        const MAX_WAIT_MS: u32 = 100; // In case the audio device stops consuming
+        if self.cpu.bus.apu.queued_samples().is_some() {
+            let mut waited = 0;
+            while self.cpu.bus.apu.queued_samples().unwrap_or(0) > MAX_QUEUED_SAMPLES
+                && waited < MAX_WAIT_MS
+            {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                waited += 1;
+            }
+        } else {
+            self.clock.tick();
+        }
+    }
+
     /// Starts and runs the Emulator execution
     pub fn start(&mut self, entry_point: Option<u16>) {
         self.power_on(entry_point);
@@ -189,7 +211,7 @@ impl NesEmulator {
                 if !self.run_frame() {
                     break; // Reference log test is over
                 }
-                self.clock.tick();
+                self.wait_for_next_frame();
                 debug!("FPS : {}", self.clock.get_fps());
             }
 
