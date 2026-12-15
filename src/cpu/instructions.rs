@@ -2300,7 +2300,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         mode: InstructionMode::ZeroPage,
         operation: |cpu| {
             cpu.y_register = cpu.get_zero_page_value();
-            cpu.set_flags_nz(cpu.x_register);
+            cpu.set_flags_nz(cpu.y_register);
             InstructionResult {
                 step: 2,
                 remaining_cycles: 3,

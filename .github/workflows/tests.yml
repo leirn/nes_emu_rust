@@ -1,0 +1,30 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install SDL2 and a virtual display
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsdl2-dev xvfb
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Download test ROMs
+        run: tests/download_test_roms.sh
+
+      # The emulator opens an SDL window: run it on a virtual display, without sound
+      - name: Run tests
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: xvfb-run -a cargo test --release
