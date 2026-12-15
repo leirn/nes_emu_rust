@@ -17,7 +17,6 @@ pub struct Ppu {
     screen: screen::Screen,
     interrupt_bus: Rc<RefCell<Interrupt>>,
     cartridge: Rc<RefCell<Cartridge>>,
-    mirroring: Mirroring,
 
     // internal registers
     register_v: u16,  // Current VRAM address, 15 bits
@@ -70,10 +69,8 @@ impl Ppu {
         _cartridge: Rc<RefCell<Cartridge>>,
         _interrupt_bus: Rc<RefCell<Interrupt>>,
     ) -> Ppu {
-        let mirroring = _cartridge.borrow().get_mirroring();
         Ppu {
             screen: screen::Screen::new(_sdl_context),
-            mirroring,
             cartridge: _cartridge,
             interrupt_bus: _interrupt_bus,
 
@@ -403,10 +400,13 @@ impl Ppu {
         let address = (address - 0x2000) & 0x0fff; // $3000-$3EFF mirrors $2000-$2EFF
         let table = address / 0x400;
         let offset = address % 0x400;
-        let physical_table = match self.mirroring {
+        // Mirroring can be changed at any time by the mapper
+        let physical_table = match self.cartridge.borrow().get_mirroring() {
             Mirroring::Vertical => table & 1,    // $2000=$2800, $2400=$2C00
             Mirroring::Horizontal => table >> 1, // $2000=$2400, $2800=$2C00
             Mirroring::FourScreen => table,
+            Mirroring::SingleScreenLower => 0,
+            Mirroring::SingleScreenUpper => 1,
         };
         (physical_table * 0x400 + offset) as usize
     }

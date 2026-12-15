@@ -253,3 +253,39 @@ blargg_test!(
 );
 blargg_test!(cpu_reset_ram_after_reset, "cpu_reset/ram_after_reset");
 blargg_test!(cpu_reset_registers, "cpu_reset/registers");
+
+// Combined ROMs: same tests as the singles above, on a MMC1 cartridge (mapper 1)
+blargg_test!(
+    mmc1_instr_test_v5_official_only,
+    "instr_test-v5/official_only"
+);
+blargg_test!(
+    mmc1_instr_test_v5_all_instrs,
+    "instr_test-v5/all_instrs",
+    ignore = "unofficial opcodes not implemented (see instr_test_v5_03 and 07)"
+);
+blargg_test!(
+    mmc1_instr_misc,
+    "instr_misc/instr_misc",
+    ignore = "dummy reads not emulated, needs a cycle accurate CPU (#21)"
+);
+blargg_test!(
+    mmc1_instr_timing,
+    "instr_timing/instr_timing",
+    ignore = "cycle timing needs a cycle accurate CPU (#21) and the APU (#3)"
+);
+blargg_test!(
+    mmc1_cpu_interrupts,
+    "cpu_interrupts_v2/cpu_interrupts",
+    ignore = "APU frame IRQ (#3) and interrupt timing (#21)"
+);
+blargg_test!(
+    mmc1_ppu_vbl_nmi,
+    "ppu_vbl_nmi/ppu_vbl_nmi",
+    ignore = "VBL/NMI timing needs a cycle accurate CPU (#21)"
+);
+blargg_test!(
+    mmc1_apu_test,
+    "apu_test/apu_test",
+    ignore = "APU not implemented yet (#3)"
+);
