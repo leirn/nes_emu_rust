@@ -1,247 +1,1601 @@
-//! Catalog of implemented opcodes. Mainly for test and debugging purpose
+//! The 256 opcodes of the 6502, as data: mnemonic, addressing mode and operation.
+//!
+//! Generated from a compact specification. Unofficial opcodes have their mnemonic
+//! prefixed with `*`, as in nestest logs.
+//! See https://www.nesdev.org/wiki/CPU_unofficial_opcodes
+use super::addressing::Mode;
+use super::operations::*;
+use super::Cpu;
 
-use phf::{phf_map, Map};
-
-#[derive(Clone)]
-#[allow(dead_code)] // Catalog for debugging: not every field is read
-pub struct Opcode {
-    pub opcode: u8,
-    pub mode: &'static str,
-    pub syntax: &'static str,
-    pub len: u8,
-    pub time: u8,
+/// Kind of instruction, which decides the sequence of bus accesses
+#[derive(Clone, Copy)]
+pub enum Operation {
+    /// Reads its operand: LDA, ADC, CMP...
+    Read(fn(&mut Cpu, u8)),
+    /// Writes a register: STA, STX...
+    Write(fn(&mut Cpu) -> u8),
+    /// Reads, writes back the value, then writes the result: ASL, INC...
+    ReadModifyWrite(fn(&mut Cpu, u8) -> u8),
+    /// 2 cycles, no operand: CLC, TAX, INX...
+    Implied(fn(&mut Cpu)),
+    Branch(fn(&Cpu) -> bool),
+    Push(fn(&mut Cpu) -> u8),
+    Pull(fn(&mut Cpu, u8)),
+    /// SHA, SHX, SHY, TAS
+    UnstableStore(fn(&mut Cpu) -> u8),
+    Jmp,
+    Jsr,
+    Rts,
+    Rti,
+    Brk,
+    Jam,
 }
 
-pub static OPCODES: Map<u8, Opcode> = phf_map! {
-    0u8 => Opcode {opcode: 0, mode: "Implied", syntax: "BRK", len: 1, time: 7},
-    1u8 => Opcode {opcode: 1, mode: "Indirect, X", syntax: "ORA ($44, X)", len: 2, time: 6},
-    3u8 => Opcode {opcode: 3, mode: "Indirect, X", syntax: "SLO ($44, X)", len: 2, time: 8},
-    4u8 => Opcode {opcode: 4, mode: "Zero Page", syntax: "DOP", len: 2, time: 3},
-    5u8 => Opcode {opcode: 5, mode: "Zero Page", syntax: "ORA $44", len: 2, time: 3},
-    6u8 => Opcode {opcode: 6, mode: "Zero Page", syntax: "ASL $44", len: 2, time: 5},
-    7u8 => Opcode {opcode: 7, mode: "Zero Page", syntax: "SLO $44", len: 2, time: 5},
-    8u8 => Opcode {opcode: 8, mode: "Implied", syntax: "PHP", len: 1, time: 3},
-    9u8 => Opcode {opcode: 9, mode: "Immediate", syntax: "ORA #$44", len: 2, time: 2},
-    10u8 => Opcode {opcode: 10, mode: "Accumulator", syntax: "ASL A", len: 1, time: 2},
-    12u8 => Opcode {opcode: 12, mode: "Absolute", syntax: "TOP", len: 3, time: 4},
-    13u8 => Opcode {opcode: 13, mode: "Absolute", syntax: "ORA $4400", len: 3, time: 4},
-    14u8 => Opcode {opcode: 14, mode: "Absolute", syntax: "ASL $4400", len: 3, time: 6},
-    15u8 => Opcode {opcode: 15, mode: "Absolute", syntax: "SLO $4400", len: 3, time: 6},
-    16u8 => Opcode {opcode: 16, mode: "Relative", syntax: "BPL #$44", len: 2, time: 2},
-    17u8 => Opcode {opcode: 17, mode: "Indirect, Y", syntax: "ORA ($44), Y", len: 2, time: 5},
-    19u8 => Opcode {opcode: 19, mode: "Indirect, Y", syntax: "SLO ($44), Y", len: 2, time: 8},
-    20u8 => Opcode {opcode: 20, mode: "Zero Page, X", syntax: "DOP", len: 2, time: 4},
-    21u8 => Opcode {opcode: 21, mode: "Zero Page, X", syntax: "ORA $44, X", len: 2, time: 4},
-    22u8 => Opcode {opcode: 22, mode: "Zero Page, X", syntax: "ASL $44, X", len: 2, time: 6},
-    23u8 => Opcode {opcode: 23, mode: "Zero Page, X", syntax: "SLO $44, X", len: 2, time: 6},
-    24u8 => Opcode {opcode: 24, mode: "Implied", syntax: "CLC", len: 1, time: 2},
-    25u8 => Opcode {opcode: 25, mode: "Absolute, Y", syntax: "ORA $4400, Y", len: 3, time: 4},
-    26u8 => Opcode {opcode: 26, mode: "Implied", syntax: "NOP", len: 1, time: 2},
-    27u8 => Opcode {opcode: 27, mode: "Absolute, Y", syntax: "SLO $4400, Y", len: 3, time: 7},
-    28u8 => Opcode {opcode: 28, mode: "Absolute, X", syntax: "TOP", len: 3, time: 4},
-    29u8 => Opcode {opcode: 29, mode: "Absolute, X", syntax: "ORA $4400, X", len: 3, time: 4},
-    30u8 => Opcode {opcode: 30, mode: "Absolute, X", syntax: "ASL $4400, X", len: 3, time: 7},
-    31u8 => Opcode {opcode: 31, mode: "Absolute, X", syntax: "SLO $4400, X", len: 3, time: 7},
-    32u8 => Opcode {opcode: 32, mode: "Absolute", syntax: "JSR $5597", len: 3, time: 6},
-    33u8 => Opcode {opcode: 33, mode: "Indirect, X", syntax: "AND ($44, X)", len: 2, time: 6},
-    35u8 => Opcode {opcode: 35, mode: "Indirect, X", syntax: "RLA ($44, X)", len: 2, time: 8},
-    36u8 => Opcode {opcode: 36, mode: "Zero Page", syntax: "BIT $44", len: 2, time: 3},
-    37u8 => Opcode {opcode: 37, mode: "Zero Page", syntax: "AND $44", len: 2, time: 3},
-    38u8 => Opcode {opcode: 38, mode: "Zero Page", syntax: "ROL $44", len: 2, time: 5},
-    39u8 => Opcode {opcode: 39, mode: "Zero Page", syntax: "RLA $44", len: 2, time: 5},
-    40u8 => Opcode {opcode: 40, mode: "Implied", syntax: "PLP", len: 1, time: 4},
-    41u8 => Opcode {opcode: 41, mode: "Immediate", syntax: "AND #$44", len: 2, time: 2},
-    42u8 => Opcode {opcode: 42, mode: "Accumulator", syntax: "ROL A", len: 1, time: 2},
-    44u8 => Opcode {opcode: 44, mode: "Absolute", syntax: "BIT $4400", len: 3, time: 4},
-    45u8 => Opcode {opcode: 45, mode: "Absolute", syntax: "AND $4400", len: 3, time: 4},
-    46u8 => Opcode {opcode: 46, mode: "Absolute", syntax: "ROL $4400", len: 3, time: 6},
-    47u8 => Opcode {opcode: 47, mode: "Absolute", syntax: "RLA $4400", len: 3, time: 6},
-    48u8 => Opcode {opcode: 48, mode: "Relative", syntax: "BMI #$44", len: 2, time: 2},
-    49u8 => Opcode {opcode: 49, mode: "Indirect, Y", syntax: "AND ($44), Y", len: 2, time: 5},
-    51u8 => Opcode {opcode: 51, mode: "Indirect, Y", syntax: "RLA ($44), Y", len: 2, time: 8},
-    52u8 => Opcode {opcode: 52, mode: "Zero Page, X", syntax: "DOP", len: 2, time: 4},
-    53u8 => Opcode {opcode: 53, mode: "Zero Page, X", syntax: "AND $44, X", len: 2, time: 4},
-    54u8 => Opcode {opcode: 54, mode: "Zero Page, X", syntax: "ROL $44, X", len: 2, time: 6},
-    55u8 => Opcode {opcode: 55, mode: "Zero Page, X", syntax: "RLA $44, X", len: 2, time: 6},
-    56u8 => Opcode {opcode: 56, mode: "Implied", syntax: "SEC", len: 1, time: 2},
-    57u8 => Opcode {opcode: 57, mode: "Absolute, Y", syntax: "AND $4400, Y", len: 3, time: 4},
-    58u8 => Opcode {opcode: 58, mode: "Implied", syntax: "NOP", len: 1, time: 2},
-    59u8 => Opcode {opcode: 59, mode: "Absolute, Y", syntax: "RLA $4400, Y", len: 3, time: 7},
-    60u8 => Opcode {opcode: 60, mode: "Absolute, X", syntax: "TOP", len: 3, time: 4},
-    61u8 => Opcode {opcode: 61, mode: "Absolute, X", syntax: "AND $4400, X", len: 3, time: 4},
-    62u8 => Opcode {opcode: 62, mode: "Absolute, X", syntax: "ROL $4400, X", len: 3, time: 7},
-    63u8 => Opcode {opcode: 63, mode: "Absolute, X", syntax: "RLA $4400, X", len: 3, time: 7},
-    64u8 => Opcode {opcode: 64, mode: "Implied", syntax: "RTI", len: 1, time: 6},
-    65u8 => Opcode {opcode: 65, mode: "Indirect, X", syntax: "EOR ($44, X)", len: 2, time: 6},
-    67u8 => Opcode {opcode: 67, mode: "Indirect, X", syntax: "SRE ($44, X)", len: 2, time: 8},
-    68u8 => Opcode {opcode: 68, mode: "Zero Page", syntax: "DOP", len: 2, time: 3},
-    69u8 => Opcode {opcode: 69, mode: "Zero Page", syntax: "EOR $44", len: 2, time: 3},
-    70u8 => Opcode {opcode: 70, mode: "Zero Page", syntax: "LSR $44", len: 2, time: 5},
-    71u8 => Opcode {opcode: 71, mode: "Zero Page", syntax: "SRE $44", len: 2, time: 5},
-    72u8 => Opcode {opcode: 72, mode: "Implied", syntax: "PHA", len: 1, time: 3},
-    73u8 => Opcode {opcode: 73, mode: "Immediate", syntax: "EOR #$44", len: 2, time: 2},
-    74u8 => Opcode {opcode: 74, mode: "Accumulator", syntax: "LSR A", len: 1, time: 2},
-    76u8 => Opcode {opcode: 76, mode: "Absolute", syntax: "JMP $5597", len: 3, time: 3},
-    77u8 => Opcode {opcode: 77, mode: "Absolute", syntax: "EOR $4400", len: 3, time: 4},
-    78u8 => Opcode {opcode: 78, mode: "Absolute", syntax: "LSR $4400", len: 3, time: 6},
-    79u8 => Opcode {opcode: 79, mode: "Absolute", syntax: "SRE $4400", len: 3, time: 6},
-    80u8 => Opcode {opcode: 80, mode: "Relative", syntax: "BVC #$44", len: 2, time: 2},
-    81u8 => Opcode {opcode: 81, mode: "Indirect, Y", syntax: "EOR ($44), Y", len: 2, time: 5},
-    83u8 => Opcode {opcode: 83, mode: "Indirect, Y", syntax: "SRE ($44), Y", len: 2, time: 8},
-    84u8 => Opcode {opcode: 84, mode: "Zero Page, X", syntax: "DOP", len: 2, time: 4},
-    85u8 => Opcode {opcode: 85, mode: "Zero Page, X", syntax: "EOR $44, X", len: 2, time: 4},
-    86u8 => Opcode {opcode: 86, mode: "Zero Page, X", syntax: "LSR $44, X", len: 2, time: 6},
-    87u8 => Opcode {opcode: 87, mode: "Zero Page, X", syntax: "SRE $44, X", len: 2, time: 6},
-    88u8 => Opcode {opcode: 88, mode: "Implied", syntax: "CLI", len: 1, time: 2},
-    89u8 => Opcode {opcode: 89, mode: "Absolute, Y", syntax: "EOR $4400, Y", len: 3, time: 4},
-    90u8 => Opcode {opcode: 90, mode: "Implied", syntax: "NOP", len: 1, time: 2},
-    91u8 => Opcode {opcode: 91, mode: "Absolute, Y", syntax: "SRE $4400, Y", len: 3, time: 7},
-    92u8 => Opcode {opcode: 92, mode: "Absolute, X", syntax: "TOP", len: 3, time: 4},
-    93u8 => Opcode {opcode: 93, mode: "Absolute, X", syntax: "EOR $4400, X", len: 3, time: 4},
-    94u8 => Opcode {opcode: 94, mode: "Absolute, X", syntax: "LSR $4400, X", len: 3, time: 7},
-    95u8 => Opcode {opcode: 95, mode: "Absolute, X", syntax: "SRE $4400, X", len: 3, time: 7},
-    96u8 => Opcode {opcode: 96, mode: "Implied", syntax: "RTS", len: 1, time: 6},
-    97u8 => Opcode {opcode: 97, mode: "Indirect, X", syntax: "ADC ($44, X)", len: 2, time: 6},
-    99u8 => Opcode {opcode: 99, mode: "Indirect, X", syntax: "RRA ($44, X)", len: 2, time: 8},
-    100u8 => Opcode {opcode: 100, mode: "Zero Page", syntax: "DOP", len: 2, time: 3},
-    101u8 => Opcode {opcode: 101, mode: "Zero Page", syntax: "ADC $44", len: 2, time: 3},
-    102u8 => Opcode {opcode: 102, mode: "Zero Page", syntax: "ROR $44", len: 2, time: 5},
-    103u8 => Opcode {opcode: 103, mode: "Zero Page", syntax: "RRA $44", len: 2, time: 5},
-    104u8 => Opcode {opcode: 104, mode: "Implied", syntax: "PLA", len: 1, time: 4},
-    105u8 => Opcode {opcode: 105, mode: "Immediate", syntax: "ADC #$44", len: 2, time: 2},
-    106u8 => Opcode {opcode: 106, mode: "Accumulator", syntax: "ROR A", len: 1, time: 2},
-    108u8 => Opcode {opcode: 108, mode: "Indirect", syntax: "JMP ($5597)", len: 3, time: 5},
-    109u8 => Opcode {opcode: 109, mode: "Absolute", syntax: "ADC $4400", len: 3, time: 4},
-    110u8 => Opcode {opcode: 110, mode: "Absolute", syntax: "ROR $4400", len: 3, time: 6},
-    111u8 => Opcode {opcode: 111, mode: "Absolute", syntax: "RRA $4400", len: 3, time: 6},
-    112u8 => Opcode {opcode: 112, mode: "Relative", syntax: "BVS #$44", len: 2, time: 2},
-    113u8 => Opcode {opcode: 113, mode: "Indirect, Y", syntax: "ADC ($44), Y", len: 2, time: 5},
-    115u8 => Opcode {opcode: 115, mode: "Indirect, Y", syntax: "RRA ($44), Y", len: 2, time: 8},
-    116u8 => Opcode {opcode: 116, mode: "Zero Page, X", syntax: "DOP", len: 2, time: 4},
-    117u8 => Opcode {opcode: 117, mode: "Zero Page, X", syntax: "ADC $44, X", len: 2, time: 4},
-    118u8 => Opcode {opcode: 118, mode: "Zero Page, X", syntax: "ROR $44, X", len: 2, time: 6},
-    119u8 => Opcode {opcode: 119, mode: "Zero Page, X", syntax: "RRA $44, X", len: 2, time: 6},
-    120u8 => Opcode {opcode: 120, mode: "Implied", syntax: "SEI", len: 1, time: 2},
-    121u8 => Opcode {opcode: 121, mode: "Absolute, Y", syntax: "ADC $4400, Y", len: 3, time: 4},
-    122u8 => Opcode {opcode: 122, mode: "Implied", syntax: "NOP", len: 1, time: 2},
-    123u8 => Opcode {opcode: 123, mode: "Absolute, Y", syntax: "RRA $4400, Y", len: 3, time: 7},
-    124u8 => Opcode {opcode: 124, mode: "Absolute, X", syntax: "TOP", len: 3, time: 4},
-    125u8 => Opcode {opcode: 125, mode: "Absolute, X", syntax: "ADC $4400, X", len: 3, time: 4},
-    126u8 => Opcode {opcode: 126, mode: "Absolute, X", syntax: "ROR $4400, X", len: 3, time: 7},
-    127u8 => Opcode {opcode: 127, mode: "Absolute, X", syntax: "RRA $4400, X", len: 3, time: 7},
-    128u8 => Opcode {opcode: 128, mode: "Immediate", syntax: "DOP", len: 2, time: 2},
-    129u8 => Opcode {opcode: 129, mode: "Indirect, X", syntax: "STA ($44, X)", len: 2, time: 6},
-    130u8 => Opcode {opcode: 130, mode: "Immediate", syntax: "DOP", len: 2, time: 2},
-    131u8 => Opcode {opcode: 131, mode: "Indirect, X", syntax: "SAX ($44, X)", len: 2, time: 6},
-    132u8 => Opcode {opcode: 132, mode: "Zero Page", syntax: "STY $44", len: 2, time: 3},
-    133u8 => Opcode {opcode: 133, mode: "Zero Page", syntax: "STA $44", len: 2, time: 3},
-    134u8 => Opcode {opcode: 134, mode: "Zero Page", syntax: "STX $44", len: 2, time: 3},
-    135u8 => Opcode {opcode: 135, mode: "Zero Page", syntax: "SAX $44", len: 2, time: 3},
-    136u8 => Opcode {opcode: 136, mode: "Implied", syntax: "DEY", len: 1, time: 2},
-    137u8 => Opcode {opcode: 137, mode: "Immediate", syntax: "DOP", len: 2, time: 2},
-    138u8 => Opcode {opcode: 138, mode: "Implied", syntax: "TXA", len: 1, time: 2},
-    140u8 => Opcode {opcode: 140, mode: "Absolute", syntax: "STY $4400", len: 3, time: 4},
-    141u8 => Opcode {opcode: 141, mode: "Absolute", syntax: "STA $4400", len: 3, time: 4},
-    142u8 => Opcode {opcode: 142, mode: "Absolute", syntax: "STX $4400", len: 3, time: 4},
-    143u8 => Opcode {opcode: 143, mode: "Absolute", syntax: "SAX $4400", len: 3, time: 4},
-    144u8 => Opcode {opcode: 144, mode: "Relative", syntax: "BCC #$44", len: 2, time: 2},
-    145u8 => Opcode {opcode: 145, mode: "Indirect, Y", syntax: "STA ($44), Y", len: 2, time: 6},
-    148u8 => Opcode {opcode: 148, mode: "Zero Page, X", syntax: "STY $44, X", len: 2, time: 4},
-    149u8 => Opcode {opcode: 149, mode: "Zero Page, X", syntax: "STA $44, X", len: 2, time: 4},
-    150u8 => Opcode {opcode: 150, mode: "Zero Page, Y", syntax: "STX $44, Y", len: 2, time: 4},
-    151u8 => Opcode {opcode: 151, mode: "Zero Page, Y", syntax: "SAX $44, Y", len: 2, time: 4},
-    152u8 => Opcode {opcode: 152, mode: "Implied", syntax: "TYA", len: 1, time: 2},
-    153u8 => Opcode {opcode: 153, mode: "Absolute, Y", syntax: "STA $4400, Y", len: 3, time: 5},
-    154u8 => Opcode {opcode: 154, mode: "Implied", syntax: "TXS", len: 1, time: 2},
-    157u8 => Opcode {opcode: 157, mode: "Absolute, X", syntax: "STA $4400, X", len: 3, time: 5},
-    160u8 => Opcode {opcode: 160, mode: "Immediate", syntax: "LDY #$44", len: 2, time: 2},
-    161u8 => Opcode {opcode: 161, mode: "Indirect, X", syntax: "LDA ($44, X)", len: 2, time: 6},
-    162u8 => Opcode {opcode: 162, mode: "Immediate", syntax: "LDX #$44", len: 2, time: 2},
-    163u8 => Opcode {opcode: 163, mode: "Indirect, X", syntax: "LAX ($44, X)", len: 2, time: 6},
-    164u8 => Opcode {opcode: 164, mode: "Zero Page", syntax: "LDY $44", len: 2, time: 3},
-    165u8 => Opcode {opcode: 165, mode: "Zero Page", syntax: "LDA $44", len: 2, time: 3},
-    166u8 => Opcode {opcode: 166, mode: "Zero Page", syntax: "LDX $44", len: 2, time: 3},
-    167u8 => Opcode {opcode: 167, mode: "Zero Page", syntax: "LAX $44", len: 2, time: 3},
-    168u8 => Opcode {opcode: 168, mode: "Implied", syntax: "TAY", len: 1, time: 2},
-    169u8 => Opcode {opcode: 169, mode: "Immediate", syntax: "LDA #$44", len: 2, time: 2},
-    170u8 => Opcode {opcode: 170, mode: "Implied", syntax: "TAX", len: 1, time: 2},
-    172u8 => Opcode {opcode: 172, mode: "Absolute", syntax: "LDY $4400", len: 3, time: 4},
-    173u8 => Opcode {opcode: 173, mode: "Absolute", syntax: "LDA $4400", len: 3, time: 4},
-    174u8 => Opcode {opcode: 174, mode: "Absolute", syntax: "LDX $4400", len: 3, time: 4},
-    175u8 => Opcode {opcode: 175, mode: "Absolute", syntax: "LAX $4400", len: 3, time: 4},
-    176u8 => Opcode {opcode: 176, mode: "Relative", syntax: "BCS #$44", len: 2, time: 2},
-    177u8 => Opcode {opcode: 177, mode: "Indirect, Y", syntax: "LDA ($44), Y", len: 2, time: 5},
-    179u8 => Opcode {opcode: 179, mode: "Indirect, Y", syntax: "LAX ($44), Y", len: 2, time: 5},
-    180u8 => Opcode {opcode: 180, mode: "Zero Page, X", syntax: "LDY $44, X", len: 2, time: 4},
-    181u8 => Opcode {opcode: 181, mode: "Zero Page, X", syntax: "LDA $44, X", len: 2, time: 4},
-    182u8 => Opcode {opcode: 182, mode: "Zero Page, Y", syntax: "LDX $44, Y", len: 2, time: 4},
-    183u8 => Opcode {opcode: 183, mode: "Zero Page, Y", syntax: "LAX $44, Y", len: 2, time: 4},
-    184u8 => Opcode {opcode: 184, mode: "Implied", syntax: "CLV", len: 1, time: 2},
-    185u8 => Opcode {opcode: 185, mode: "Absolute, Y", syntax: "LDA $4400, Y", len: 3, time: 4},
-    186u8 => Opcode {opcode: 186, mode: "Implied", syntax: "TSX", len: 1, time: 2},
-    188u8 => Opcode {opcode: 188, mode: "Absolute, X", syntax: "LDY $4400, X", len: 3, time: 4},
-    189u8 => Opcode {opcode: 189, mode: "Absolute, X", syntax: "LDA $4400, X", len: 3, time: 4},
-    190u8 => Opcode {opcode: 190, mode: "Absolute, Y", syntax: "LDX $4400, Y", len: 3, time: 4},
-    191u8 => Opcode {opcode: 191, mode: "Absolute, Y", syntax: "LAX $4400, Y", len: 3, time: 4},
-    192u8 => Opcode {opcode: 192, mode: "Immediate", syntax: "CPY #$44", len: 2, time: 2},
-    193u8 => Opcode {opcode: 193, mode: "Indirect, X", syntax: "CMP ($44, X)", len: 2, time: 6},
-    194u8 => Opcode {opcode: 194, mode: "Immediate", syntax: "DOP", len: 2, time: 2},
-    195u8 => Opcode {opcode: 195, mode: "Indirect, X", syntax: "DCP ($44, X)", len: 2, time: 8},
-    196u8 => Opcode {opcode: 196, mode: "Zero Page", syntax: "CPY $44", len: 2, time: 3},
-    197u8 => Opcode {opcode: 197, mode: "Zero Page", syntax: "CMP $44", len: 2, time: 3},
-    198u8 => Opcode {opcode: 198, mode: "Zero Page", syntax: "DEC $44", len: 2, time: 5},
-    199u8 => Opcode {opcode: 199, mode: "Zero Page", syntax: "DCP $44", len: 2, time: 5},
-    200u8 => Opcode {opcode: 200, mode: "Implied", syntax: "INY", len: 1, time: 2},
-    201u8 => Opcode {opcode: 201, mode: "Immediate", syntax: "CMP #$44", len: 2, time: 2},
-    202u8 => Opcode {opcode: 202, mode: "Implied", syntax: "DEX", len: 1, time: 2},
-    204u8 => Opcode {opcode: 204, mode: "Absolute", syntax: "CPY $4400", len: 3, time: 4},
-    205u8 => Opcode {opcode: 205, mode: "Absolute", syntax: "CMP $4400", len: 3, time: 4},
-    206u8 => Opcode {opcode: 206, mode: "Absolute", syntax: "DEC $4400", len: 3, time: 6},
-    207u8 => Opcode {opcode: 207, mode: "Absolute", syntax: "DCP $4400", len: 3, time: 6},
-    208u8 => Opcode {opcode: 208, mode: "Relative", syntax: "BNE #$44", len: 2, time: 2},
-    209u8 => Opcode {opcode: 209, mode: "Indirect, Y", syntax: "CMP ($44), Y", len: 2, time: 5},
-    211u8 => Opcode {opcode: 211, mode: "Indirect, Y", syntax: "DCP ($44), Y", len: 2, time: 8},
-    212u8 => Opcode {opcode: 212, mode: "Zero Page, X", syntax: "DOP", len: 2, time: 4},
-    213u8 => Opcode {opcode: 213, mode: "Zero Page, X", syntax: "CMP $44, X", len: 2, time: 4},
-    214u8 => Opcode {opcode: 214, mode: "Zero Page, X", syntax: "DEC $44, X", len: 2, time: 6},
-    215u8 => Opcode {opcode: 215, mode: "Zero Page, X", syntax: "DCP $44, X", len: 2, time: 6},
-    216u8 => Opcode {opcode: 216, mode: "Implied", syntax: "CLD", len: 1, time: 2},
-    217u8 => Opcode {opcode: 217, mode: "Absolute, Y", syntax: "CMP $4400, Y", len: 3, time: 4},
-    218u8 => Opcode {opcode: 218, mode: "Implied", syntax: "NOP", len: 1, time: 2},
-    219u8 => Opcode {opcode: 219, mode: "Absolute, Y", syntax: "DCP $4400, Y", len: 3, time: 7},
-    220u8 => Opcode {opcode: 220, mode: "Absolute, X", syntax: "TOP", len: 3, time: 4},
-    221u8 => Opcode {opcode: 221, mode: "Absolute, X", syntax: "CMP $4400, X", len: 3, time: 4},
-    222u8 => Opcode {opcode: 222, mode: "Absolute, X", syntax: "DEC $4400, X", len: 3, time: 7},
-    223u8 => Opcode {opcode: 223, mode: "Absolute, X", syntax: "DCP $4400, X", len: 3, time: 7},
-    224u8 => Opcode {opcode: 224, mode: "Immediate", syntax: "CPX #$44", len: 2, time: 2},
-    225u8 => Opcode {opcode: 225, mode: "Indirect, X", syntax: "SBC ($44, X)", len: 2, time: 6},
-    226u8 => Opcode {opcode: 226, mode: "Immediate", syntax: "DOP", len: 2, time: 2},
-    227u8 => Opcode {opcode: 227, mode: "Indirect, X", syntax: "ISC ($44, X)", len: 2, time: 8},
-    228u8 => Opcode {opcode: 228, mode: "Zero Page", syntax: "CPX $44", len: 2, time: 3},
-    229u8 => Opcode {opcode: 229, mode: "Zero Page", syntax: "SBC $44", len: 2, time: 3},
-    230u8 => Opcode {opcode: 230, mode: "Zero Page", syntax: "INC $44", len: 2, time: 5},
-    231u8 => Opcode {opcode: 231, mode: "Zero Page", syntax: "ISC $44", len: 2, time: 5},
-    232u8 => Opcode {opcode: 232, mode: "Implied", syntax: "INX", len: 1, time: 2},
-    233u8 => Opcode {opcode: 233, mode: "Immediate", syntax: "SBC #$44", len: 2, time: 2},
-    234u8 => Opcode {opcode: 234, mode: "Implied", syntax: "NOP", len: 1, time: 2},
-    235u8 => Opcode {opcode: 235, mode: "Immediate", syntax: "SBC #$44", len: 2, time: 2},
-    236u8 => Opcode {opcode: 236, mode: "Absolute", syntax: "CPX $4400", len: 3, time: 4},
-    237u8 => Opcode {opcode: 237, mode: "Absolute", syntax: "SBC $4400", len: 3, time: 4},
-    238u8 => Opcode {opcode: 238, mode: "Absolute", syntax: "INC $4400", len: 3, time: 6},
-    239u8 => Opcode {opcode: 239, mode: "Absolute", syntax: "ISC $4400", len: 3, time: 6},
-    240u8 => Opcode {opcode: 240, mode: "Relative", syntax: "BEQ #$44", len: 2, time: 2},
-    241u8 => Opcode {opcode: 241, mode: "Indirect, Y", syntax: "SBC ($44), Y", len: 2, time: 5},
-    243u8 => Opcode {opcode: 243, mode: "Indirect, Y", syntax: "ISC ($44), Y", len: 2, time: 8},
-    244u8 => Opcode {opcode: 244, mode: "Zero Page, X", syntax: "DOP", len: 2, time: 4},
-    245u8 => Opcode {opcode: 245, mode: "Zero Page, X", syntax: "SBC $44, X", len: 2, time: 4},
-    246u8 => Opcode {opcode: 246, mode: "Zero Page, X", syntax: "INC $44, X", len: 2, time: 6},
-    247u8 => Opcode {opcode: 247, mode: "Zero Page, X", syntax: "ISC $44, X", len: 2, time: 6},
-    248u8 => Opcode {opcode: 248, mode: "Implied", syntax: "SED", len: 1, time: 2},
-    249u8 => Opcode {opcode: 249, mode: "Absolute, Y", syntax: "SBC $4400, Y", len: 3, time: 4},
-    250u8 => Opcode {opcode: 250, mode: "Implied", syntax: "NOP", len: 1, time: 2},
-    251u8 => Opcode {opcode: 251, mode: "Absolute, Y", syntax: "ISC $4400, Y", len: 3, time: 7},
-    252u8 => Opcode {opcode: 252, mode: "Absolute, X", syntax: "TOP", len: 3, time: 4},
-    253u8 => Opcode {opcode: 253, mode: "Absolute, X", syntax: "SBC $4400, X", len: 3, time: 4},
-    254u8 => Opcode {opcode: 254, mode: "Absolute, X", syntax: "INC $4400, X", len: 3, time: 7},
-    255u8 => Opcode {opcode: 255, mode: "Absolute, X", syntax: "ISC $4400, X", len: 3, time: 7},
-};
+pub struct Opcode {
+    pub mnemonic: &'static str,
+    pub mode: Mode,
+    pub operation: Operation,
+}
+
+pub static OPCODES: [Opcode; 256] = [
+    /* 0x00 */
+    Opcode {
+        mnemonic: "BRK",
+        mode: Mode::Implied,
+        operation: Operation::Brk,
+    },
+    /* 0x01 */
+    Opcode {
+        mnemonic: "ORA",
+        mode: Mode::IndirectX,
+        operation: Operation::Read(ora),
+    },
+    /* 0x02 */
+    Opcode {
+        mnemonic: "*JAM",
+        mode: Mode::Implied,
+        operation: Operation::Jam,
+    },
+    /* 0x03 */
+    Opcode {
+        mnemonic: "*SLO",
+        mode: Mode::IndirectX,
+        operation: Operation::ReadModifyWrite(slo),
+    },
+    /* 0x04 */
+    Opcode {
+        mnemonic: "*NOP",
+        mode: Mode::ZeroPage,
+        operation: Operation::Read(nop_read),
+    },
+    /* 0x05 */
+    Opcode {
+        mnemonic: "ORA",
+        mode: Mode::ZeroPage,
+        operation: Operation::Read(ora),
+    },
+    /* 0x06 */
+    Opcode {
+        mnemonic: "ASL",
+        mode: Mode::ZeroPage,
+        operation: Operation::ReadModifyWrite(asl),
+    },
+    /* 0x07 */
+    Opcode {
+        mnemonic: "*SLO",
+        mode: Mode::ZeroPage,
+        operation: Operation::ReadModifyWrite(slo),
+    },
+    /* 0x08 */
+    Opcode {
+        mnemonic: "PHP",
+        mode: Mode::Implied,
+        operation: Operation::Push(php),
+    },
+    /* 0x09 */
+    Opcode {
+        mnemonic: "ORA",
+        mode: Mode::Immediate,
+        operation: Operation::Read(ora),
+    },
+    /* 0x0A */
+    Opcode {
+        mnemonic: "ASL",
+        mode: Mode::Accumulator,
+        operation: Operation::ReadModifyWrite(asl),
+    },
+    /* 0x0B */
+    Opcode {
+        mnemonic: "*ANC",
+        mode: Mode::Immediate,
+        operation: Operation::Read(anc),
+    },
+    /* 0x0C */
+    Opcode {
+        mnemonic: "*NOP",
+        mode: Mode::Absolute,
+        operation: Operation::Read(nop_read),
+    },
+    /* 0x0D */
+    Opcode {
+        mnemonic: "ORA",
+        mode: Mode::Absolute,
+        operation: Operation::Read(ora),
+    },
+    /* 0x0E */
+    Opcode {
+        mnemonic: "ASL",
+        mode: Mode::Absolute,
+        operation: Operation::ReadModifyWrite(asl),
+    },
+    /* 0x0F */
+    Opcode {
+        mnemonic: "*SLO",
+        mode: Mode::Absolute,
+        operation: Operation::ReadModifyWrite(slo),
+    },
+    /* 0x10 */
+    Opcode {
+        mnemonic: "BPL",
+        mode: Mode::Relative,
+        operation: Operation::Branch(bpl),
+    },
+    /* 0x11 */
+    Opcode {
+        mnemonic: "ORA",
+        mode: Mode::IndirectY,
+        operation: Operation::Read(ora),
+    },
+    /* 0x12 */
+    Opcode {
+        mnemonic: "*JAM",
+        mode: Mode::Implied,
+        operation: Operation::Jam,
+    },
+    /* 0x13 */
+    Opcode {
+        mnemonic: "*SLO",
+        mode: Mode::IndirectY,
+        operation: Operation::ReadModifyWrite(slo),
+    },
+    /* 0x14 */
+    Opcode {
+        mnemonic: "*NOP",
+        mode: Mode::ZeroPageX,
+        operation: Operation::Read(nop_read),
+    },
+    /* 0x15 */
+    Opcode {
+        mnemonic: "ORA",
+        mode: Mode::ZeroPageX,
+        operation: Operation::Read(ora),
+    },
+    /* 0x16 */
+    Opcode {
+        mnemonic: "ASL",
+        mode: Mode::ZeroPageX,
+        operation: Operation::ReadModifyWrite(asl),
+    },
+    /* 0x17 */
+    Opcode {
+        mnemonic: "*SLO",
+        mode: Mode::ZeroPageX,
+        operation: Operation::ReadModifyWrite(slo),
+    },
+    /* 0x18 */
+    Opcode {
+        mnemonic: "CLC",
+        mode: Mode::Implied,
+        operation: Operation::Implied(clc),
+    },
+    /* 0x19 */
+    Opcode {
+        mnemonic: "ORA",
+        mode: Mode::AbsoluteY,
+        operation: Operation::Read(ora),
+    },
+    /* 0x1A */
+    Opcode {
+        mnemonic: "*NOP",
+        mode: Mode::Implied,
+        operation: Operation::Implied(nop),
+    },
+    /* 0x1B */
+    Opcode {
+        mnemonic: "*SLO",
+        mode: Mode::AbsoluteY,
+        operation: Operation::ReadModifyWrite(slo),
+    },
+    /* 0x1C */
+    Opcode {
+        mnemonic: "*NOP",
+        mode: Mode::AbsoluteX,
+        operation: Operation::Read(nop_read),
+    },
+    /* 0x1D */
+    Opcode {
+        mnemonic: "ORA",
+        mode: Mode::AbsoluteX,
+        operation: Operation::Read(ora),
+    },
+    /* 0x1E */
+    Opcode {
+        mnemonic: "ASL",
+        mode: Mode::AbsoluteX,
+        operation: Operation::ReadModifyWrite(asl),
+    },
+    /* 0x1F */
+    Opcode {
+        mnemonic: "*SLO",
+        mode: Mode::AbsoluteX,
+        operation: Operation::ReadModifyWrite(slo),
+    },
+    /* 0x20 */
+    Opcode {
+        mnemonic: "JSR",
+        mode: Mode::Absolute,
+        operation: Operation::Jsr,
+    },
+    /* 0x21 */
+    Opcode {
+        mnemonic: "AND",
+        mode: Mode::IndirectX,
+        operation: Operation::Read(and),
+    },
+    /* 0x22 */
+    Opcode {
+        mnemonic: "*JAM",
+        mode: Mode::Implied,
+        operation: Operation::Jam,
+    },
+    /* 0x23 */
+    Opcode {
+        mnemonic: "*RLA",
+        mode: Mode::IndirectX,
+        operation: Operation::ReadModifyWrite(rla),
+    },
+    /* 0x24 */
+    Opcode {
+        mnemonic: "BIT",
+        mode: Mode::ZeroPage,
+        operation: Operation::Read(bit),
+    },
+    /* 0x25 */
+    Opcode {
+        mnemonic: "AND",
+        mode: Mode::ZeroPage,
+        operation: Operation::Read(and),
+    },
+    /* 0x26 */
+    Opcode {
+        mnemonic: "ROL",
+        mode: Mode::ZeroPage,
+        operation: Operation::ReadModifyWrite(rol),
+    },
+    /* 0x27 */
+    Opcode {
+        mnemonic: "*RLA",
+        mode: Mode::ZeroPage,
+        operation: Operation::ReadModifyWrite(rla),
+    },
+    /* 0x28 */
+    Opcode {
+        mnemonic: "PLP",
+        mode: Mode::Implied,
+        operation: Operation::Pull(plp),
+    },
+    /* 0x29 */
+    Opcode {
+        mnemonic: "AND",
+        mode: Mode::Immediate,
+        operation: Operation::Read(and),
+    },
+    /* 0x2A */
+    Opcode {
+        mnemonic: "ROL",
+        mode: Mode::Accumulator,
+        operation: Operation::ReadModifyWrite(rol),
+    },
+    /* 0x2B */
+    Opcode {
+        mnemonic: "*ANC",
+        mode: Mode::Immediate,
+        operation: Operation::Read(anc),
+    },
+    /* 0x2C */
+    Opcode {
+        mnemonic: "BIT",
+        mode: Mode::Absolute,
+        operation: Operation::Read(bit),
+    },
+    /* 0x2D */
+    Opcode {
+        mnemonic: "AND",
+        mode: Mode::Absolute,
+        operation: Operation::Read(and),
+    },
+    /* 0x2E */
+    Opcode {
+        mnemonic: "ROL",
+        mode: Mode::Absolute,
+        operation: Operation::ReadModifyWrite(rol),
+    },
+    /* 0x2F */
+    Opcode {
+        mnemonic: "*RLA",
+        mode: Mode::Absolute,
+        operation: Operation::ReadModifyWrite(rla),
+    },
+    /* 0x30 */
+    Opcode {
+        mnemonic: "BMI",
+        mode: Mode::Relative,
+        operation: Operation::Branch(bmi),
+    },
+    /* 0x31 */
+    Opcode {
+        mnemonic: "AND",
+        mode: Mode::IndirectY,
+        operation: Operation::Read(and),
+    },
+    /* 0x32 */
+    Opcode {
+        mnemonic: "*JAM",
+        mode: Mode::Implied,
+        operation: Operation::Jam,
+    },
+    /* 0x33 */
+    Opcode {
+        mnemonic: "*RLA",
+        mode: Mode::IndirectY,
+        operation: Operation::ReadModifyWrite(rla),
+    },
+    /* 0x34 */
+    Opcode {
+        mnemonic: "*NOP",
+        mode: Mode::ZeroPageX,
+        operation: Operation::Read(nop_read),
+    },
+    /* 0x35 */
+    Opcode {
+        mnemonic: "AND",
+        mode: Mode::ZeroPageX,
+        operation: Operation::Read(and),
+    },
+    /* 0x36 */
+    Opcode {
+        mnemonic: "ROL",
+        mode: Mode::ZeroPageX,
+        operation: Operation::ReadModifyWrite(rol),
+    },
+    /* 0x37 */
+    Opcode {
+        mnemonic: "*RLA",
+        mode: Mode::ZeroPageX,
+        operation: Operation::ReadModifyWrite(rla),
+    },
+    /* 0x38 */
+    Opcode {
+        mnemonic: "SEC",
+        mode: Mode::Implied,
+        operation: Operation::Implied(sec),
+    },
+    /* 0x39 */
+    Opcode {
+        mnemonic: "AND",
+        mode: Mode::AbsoluteY,
+        operation: Operation::Read(and),
+    },
+    /* 0x3A */
+    Opcode {
+        mnemonic: "*NOP",
+        mode: Mode::Implied,
+        operation: Operation::Implied(nop),
+    },
+    /* 0x3B */
+    Opcode {
+        mnemonic: "*RLA",
+        mode: Mode::AbsoluteY,
+        operation: Operation::ReadModifyWrite(rla),
+    },
+    /* 0x3C */
+    Opcode {
+        mnemonic: "*NOP",
+        mode: Mode::AbsoluteX,
+        operation: Operation::Read(nop_read),
+    },
+    /* 0x3D */
+    Opcode {
+        mnemonic: "AND",
+        mode: Mode::AbsoluteX,
+        operation: Operation::Read(and),
+    },
+    /* 0x3E */
+    Opcode {
+        mnemonic: "ROL",
+        mode: Mode::AbsoluteX,
+        operation: Operation::ReadModifyWrite(rol),
+    },
+    /* 0x3F */
+    Opcode {
+        mnemonic: "*RLA",
+        mode: Mode::AbsoluteX,
+        operation: Operation::ReadModifyWrite(rla),
+    },
+    /* 0x40 */
+    Opcode {
+        mnemonic: "RTI",
+        mode: Mode::Implied,
+        operation: Operation::Rti,
+    },
+    /* 0x41 */
+    Opcode {
+        mnemonic: "EOR",
+        mode: Mode::IndirectX,
+        operation: Operation::Read(eor),
+    },
+    /* 0x42 */
+    Opcode {
+        mnemonic: "*JAM",
+        mode: Mode::Implied,
+        operation: Operation::Jam,
+    },
+    /* 0x43 */
+    Opcode {
+        mnemonic: "*SRE",
+        mode: Mode::IndirectX,
+        operation: Operation::ReadModifyWrite(sre),
+    },
+    /* 0x44 */
+    Opcode {
+        mnemonic: "*NOP",
+        mode: Mode::ZeroPage,
+        operation: Operation::Read(nop_read),
+    },
+    /* 0x45 */
+    Opcode {
+        mnemonic: "EOR",
+        mode: Mode::ZeroPage,
+        operation: Operation::Read(eor),
+    },
+    /* 0x46 */
+    Opcode {
+        mnemonic: "LSR",
+        mode: Mode::ZeroPage,
+        operation: Operation::ReadModifyWrite(lsr),
+    },
+    /* 0x47 */
+    Opcode {
+        mnemonic: "*SRE",
+        mode: Mode::ZeroPage,
+        operation: Operation::ReadModifyWrite(sre),
+    },
+    /* 0x48 */
+    Opcode {
+        mnemonic: "PHA",
+        mode: Mode::Implied,
+        operation: Operation::Push(pha),
+    },
+    /* 0x49 */
+    Opcode {
+        mnemonic: "EOR",
+        mode: Mode::Immediate,
+        operation: Operation::Read(eor),
+    },
+    /* 0x4A */
+    Opcode {
+        mnemonic: "LSR",
+        mode: Mode::Accumulator,
+        operation: Operation::ReadModifyWrite(lsr),
+    },
+    /* 0x4B */
+    Opcode {
+        mnemonic: "*ALR",
+        mode: Mode::Immediate,
+        operation: Operation::Read(alr),
+    },
+    /* 0x4C */
+    Opcode {
+        mnemonic: "JMP",
+        mode: Mode::Absolute,
+        operation: Operation::Jmp,
+    },
+    /* 0x4D */
+    Opcode {
+        mnemonic: "EOR",
+        mode: Mode::Absolute,
+        operation: Operation::Read(eor),
+    },
+    /* 0x4E */
+    Opcode {
+        mnemonic: "LSR",
+        mode: Mode::Absolute,
+        operation: Operation::ReadModifyWrite(lsr),
+    },
+    /* 0x4F */
+    Opcode {
+        mnemonic: "*SRE",
+        mode: Mode::Absolute,
+        operation: Operation::ReadModifyWrite(sre),
+    },
+    /* 0x50 */
+    Opcode {
+        mnemonic: "BVC",
+        mode: Mode::Relative,
+        operation: Operation::Branch(bvc),
+    },
+    /* 0x51 */
+    Opcode {
+        mnemonic: "EOR",
+        mode: Mode::IndirectY,
+        operation: Operation::Read(eor),
+    },
+    /* 0x52 */
+    Opcode {
+        mnemonic: "*JAM",
+        mode: Mode::Implied,
+        operation: Operation::Jam,
+    },
+    /* 0x53 */
+    Opcode {
+        mnemonic: "*SRE",
+        mode: Mode::IndirectY,
+        operation: Operation::ReadModifyWrite(sre),
+    },
+    /* 0x54 */
+    Opcode {
+        mnemonic: "*NOP",
+        mode: Mode::ZeroPageX,
+        operation: Operation::Read(nop_read),
+    },
+    /* 0x55 */
+    Opcode {
+        mnemonic: "EOR",
+        mode: Mode::ZeroPageX,
+        operation: Operation::Read(eor),
+    },
+    /* 0x56 */
+    Opcode {
+        mnemonic: "LSR",
+        mode: Mode::ZeroPageX,
+        operation: Operation::ReadModifyWrite(lsr),
+    },
+    /* 0x57 */
+    Opcode {
+        mnemonic: "*SRE",
+        mode: Mode::ZeroPageX,
+        operation: Operation::ReadModifyWrite(sre),
+    },
+    /* 0x58 */
+    Opcode {
+        mnemonic: "CLI",
+        mode: Mode::Implied,
+        operation: Operation::Implied(cli),
+    },
+    /* 0x59 */
+    Opcode {
+        mnemonic: "EOR",
+        mode: Mode::AbsoluteY,
+        operation: Operation::Read(eor),
+    },
+    /* 0x5A */
+    Opcode {
+        mnemonic: "*NOP",
+        mode: Mode::Implied,
+        operation: Operation::Implied(nop),
+    },
+    /* 0x5B */
+    Opcode {
+        mnemonic: "*SRE",
+        mode: Mode::AbsoluteY,
+        operation: Operation::ReadModifyWrite(sre),
+    },
+    /* 0x5C */
+    Opcode {
+        mnemonic: "*NOP",
+        mode: Mode::AbsoluteX,
+        operation: Operation::Read(nop_read),
+    },
+    /* 0x5D */
+    Opcode {
+        mnemonic: "EOR",
+        mode: Mode::AbsoluteX,
+        operation: Operation::Read(eor),
+    },
+    /* 0x5E */
+    Opcode {
+        mnemonic: "LSR",
+        mode: Mode::AbsoluteX,
+        operation: Operation::ReadModifyWrite(lsr),
+    },
+    /* 0x5F */
+    Opcode {
+        mnemonic: "*SRE",
+        mode: Mode::AbsoluteX,
+        operation: Operation::ReadModifyWrite(sre),
+    },
+    /* 0x60 */
+    Opcode {
+        mnemonic: "RTS",
+        mode: Mode::Implied,
+        operation: Operation::Rts,
+    },
+    /* 0x61 */
+    Opcode {
+        mnemonic: "ADC",
+        mode: Mode::IndirectX,
+        operation: Operation::Read(adc),
+    },
+    /* 0x62 */
+    Opcode {
+        mnemonic: "*JAM",
+        mode: Mode::Implied,
+        operation: Operation::Jam,
+    },
+    /* 0x63 */
+    Opcode {
+        mnemonic: "*RRA",
+        mode: Mode::IndirectX,
+        operation: Operation::ReadModifyWrite(rra),
+    },
+    /* 0x64 */
+    Opcode {
+        mnemonic: "*NOP",
+        mode: Mode::ZeroPage,
+        operation: Operation::Read(nop_read),
+    },
+    /* 0x65 */
+    Opcode {
+        mnemonic: "ADC",
+        mode: Mode::ZeroPage,
+        operation: Operation::Read(adc),
+    },
+    /* 0x66 */
+    Opcode {
+        mnemonic: "ROR",
+        mode: Mode::ZeroPage,
+        operation: Operation::ReadModifyWrite(ror),
+    },
+    /* 0x67 */
+    Opcode {
+        mnemonic: "*RRA",
+        mode: Mode::ZeroPage,
+        operation: Operation::ReadModifyWrite(rra),
+    },
+    /* 0x68 */
+    Opcode {
+        mnemonic: "PLA",
+        mode: Mode::Implied,
+        operation: Operation::Pull(pla),
+    },
+    /* 0x69 */
+    Opcode {
+        mnemonic: "ADC",
+        mode: Mode::Immediate,
+        operation: Operation::Read(adc),
+    },
+    /* 0x6A */
+    Opcode {
+        mnemonic: "ROR",
+        mode: Mode::Accumulator,
+        operation: Operation::ReadModifyWrite(ror),
+    },
+    /* 0x6B */
+    Opcode {
+        mnemonic: "*ARR",
+        mode: Mode::Immediate,
+        operation: Operation::Read(arr),
+    },
+    /* 0x6C */
+    Opcode {
+        mnemonic: "JMP",
+        mode: Mode::Indirect,
+        operation: Operation::Jmp,
+    },
+    /* 0x6D */
+    Opcode {
+        mnemonic: "ADC",
+        mode: Mode::Absolute,
+        operation: Operation::Read(adc),
+    },
+    /* 0x6E */
+    Opcode {
+        mnemonic: "ROR",
+        mode: Mode::Absolute,
+        operation: Operation::ReadModifyWrite(ror),
+    },
+    /* 0x6F */
+    Opcode {
+        mnemonic: "*RRA",
+        mode: Mode::Absolute,
+        operation: Operation::ReadModifyWrite(rra),
+    },
+    /* 0x70 */
+    Opcode {
+        mnemonic: "BVS",
+        mode: Mode::Relative,
+        operation: Operation::Branch(bvs),
+    },
+    /* 0x71 */
+    Opcode {
+        mnemonic: "ADC",
+        mode: Mode::IndirectY,
+        operation: Operation::Read(adc),
+    },
+    /* 0x72 */
+    Opcode {
+        mnemonic: "*JAM",
+        mode: Mode::Implied,
+        operation: Operation::Jam,
+    },
+    /* 0x73 */
+    Opcode {
+        mnemonic: "*RRA",
+        mode: Mode::IndirectY,
+        operation: Operation::ReadModifyWrite(rra),
+    },
+    /* 0x74 */
+    Opcode {
+        mnemonic: "*NOP",
+        mode: Mode::ZeroPageX,
+        operation: Operation::Read(nop_read),
+    },
+    /* 0x75 */
+    Opcode {
+        mnemonic: "ADC",
+        mode: Mode::ZeroPageX,
+        operation: Operation::Read(adc),
+    },
+    /* 0x76 */
+    Opcode {
+        mnemonic: "ROR",
+        mode: Mode::ZeroPageX,
+        operation: Operation::ReadModifyWrite(ror),
+    },
+    /* 0x77 */
+    Opcode {
+        mnemonic: "*RRA",
+        mode: Mode::ZeroPageX,
+        operation: Operation::ReadModifyWrite(rra),
+    },
+    /* 0x78 */
+    Opcode {
+        mnemonic: "SEI",
+        mode: Mode::Implied,
+        operation: Operation::Implied(sei),
+    },
+    /* 0x79 */
+    Opcode {
+        mnemonic: "ADC",
+        mode: Mode::AbsoluteY,
+        operation: Operation::Read(adc),
+    },
+    /* 0x7A */
+    Opcode {
+        mnemonic: "*NOP",
+        mode: Mode::Implied,
+        operation: Operation::Implied(nop),
+    },
+    /* 0x7B */
+    Opcode {
+        mnemonic: "*RRA",
+        mode: Mode::AbsoluteY,
+        operation: Operation::ReadModifyWrite(rra),
+    },
+    /* 0x7C */
+    Opcode {
+        mnemonic: "*NOP",
+        mode: Mode::AbsoluteX,
+        operation: Operation::Read(nop_read),
+    },
+    /* 0x7D */
+    Opcode {
+        mnemonic: "ADC",
+        mode: Mode::AbsoluteX,
+        operation: Operation::Read(adc),
+    },
+    /* 0x7E */
+    Opcode {
+        mnemonic: "ROR",
+        mode: Mode::AbsoluteX,
+        operation: Operation::ReadModifyWrite(ror),
+    },
+    /* 0x7F */
+    Opcode {
+        mnemonic: "*RRA",
+        mode: Mode::AbsoluteX,
+        operation: Operation::ReadModifyWrite(rra),
+    },
+    /* 0x80 */
+    Opcode {
+        mnemonic: "*NOP",
+        mode: Mode::Immediate,
+        operation: Operation::Read(nop_read),
+    },
+    /* 0x81 */
+    Opcode {
+        mnemonic: "STA",
+        mode: Mode::IndirectX,
+        operation: Operation::Write(sta),
+    },
+    /* 0x82 */
+    Opcode {
+        mnemonic: "*NOP",
+        mode: Mode::Immediate,
+        operation: Operation::Read(nop_read),
+    },
+    /* 0x83 */
+    Opcode {
+        mnemonic: "*SAX",
+        mode: Mode::IndirectX,
+        operation: Operation::Write(sax),
+    },
+    /* 0x84 */
+    Opcode {
+        mnemonic: "STY",
+        mode: Mode::ZeroPage,
+        operation: Operation::Write(sty),
+    },
+    /* 0x85 */
+    Opcode {
+        mnemonic: "STA",
+        mode: Mode::ZeroPage,
+        operation: Operation::Write(sta),
+    },
+    /* 0x86 */
+    Opcode {
+        mnemonic: "STX",
+        mode: Mode::ZeroPage,
+        operation: Operation::Write(stx),
+    },
+    /* 0x87 */
+    Opcode {
+        mnemonic: "*SAX",
+        mode: Mode::ZeroPage,
+        operation: Operation::Write(sax),
+    },
+    /* 0x88 */
+    Opcode {
+        mnemonic: "DEY",
+        mode: Mode::Implied,
+        operation: Operation::Implied(dey),
+    },
+    /* 0x89 */
+    Opcode {
+        mnemonic: "*NOP",
+        mode: Mode::Immediate,
+        operation: Operation::Read(nop_read),
+    },
+    /* 0x8A */
+    Opcode {
+        mnemonic: "TXA",
+        mode: Mode::Implied,
+        operation: Operation::Implied(txa),
+    },
+    /* 0x8B */
+    Opcode {
+        mnemonic: "*ANE",
+        mode: Mode::Immediate,
+        operation: Operation::Read(ane),
+    },
+    /* 0x8C */
+    Opcode {
+        mnemonic: "STY",
+        mode: Mode::Absolute,
+        operation: Operation::Write(sty),
+    },
+    /* 0x8D */
+    Opcode {
+        mnemonic: "STA",
+        mode: Mode::Absolute,
+        operation: Operation::Write(sta),
+    },
+    /* 0x8E */
+    Opcode {
+        mnemonic: "STX",
+        mode: Mode::Absolute,
+        operation: Operation::Write(stx),
+    },
+    /* 0x8F */
+    Opcode {
+        mnemonic: "*SAX",
+        mode: Mode::Absolute,
+        operation: Operation::Write(sax),
+    },
+    /* 0x90 */
+    Opcode {
+        mnemonic: "BCC",
+        mode: Mode::Relative,
+        operation: Operation::Branch(bcc),
+    },
+    /* 0x91 */
+    Opcode {
+        mnemonic: "STA",
+        mode: Mode::IndirectY,
+        operation: Operation::Write(sta),
+    },
+    /* 0x92 */
+    Opcode {
+        mnemonic: "*JAM",
+        mode: Mode::Implied,
+        operation: Operation::Jam,
+    },
+    /* 0x93 */
+    Opcode {
+        mnemonic: "*SHA",
+        mode: Mode::IndirectY,
+        operation: Operation::UnstableStore(sha),
+    },
+    /* 0x94 */
+    Opcode {
+        mnemonic: "STY",
+        mode: Mode::ZeroPageX,
+        operation: Operation::Write(sty),
+    },
+    /* 0x95 */
+    Opcode {
+        mnemonic: "STA",
+        mode: Mode::ZeroPageX,
+        operation: Operation::Write(sta),
+    },
+    /* 0x96 */
+    Opcode {
+        mnemonic: "STX",
+        mode: Mode::ZeroPageY,
+        operation: Operation::Write(stx),
+    },
+    /* 0x97 */
+    Opcode {
+        mnemonic: "*SAX",
+        mode: Mode::ZeroPageY,
+        operation: Operation::Write(sax),
+    },
+    /* 0x98 */
+    Opcode {
+        mnemonic: "TYA",
+        mode: Mode::Implied,
+        operation: Operation::Implied(tya),
+    },
+    /* 0x99 */
+    Opcode {
+        mnemonic: "STA",
+        mode: Mode::AbsoluteY,
+        operation: Operation::Write(sta),
+    },
+    /* 0x9A */
+    Opcode {
+        mnemonic: "TXS",
+        mode: Mode::Implied,
+        operation: Operation::Implied(txs),
+    },
+    /* 0x9B */
+    Opcode {
+        mnemonic: "*TAS",
+        mode: Mode::AbsoluteY,
+        operation: Operation::UnstableStore(tas),
+    },
+    /* 0x9C */
+    Opcode {
+        mnemonic: "*SHY",
+        mode: Mode::AbsoluteX,
+        operation: Operation::UnstableStore(shy),
+    },
+    /* 0x9D */
+    Opcode {
+        mnemonic: "STA",
+        mode: Mode::AbsoluteX,
+        operation: Operation::Write(sta),
+    },
+    /* 0x9E */
+    Opcode {
+        mnemonic: "*SHX",
+        mode: Mode::AbsoluteY,
+        operation: Operation::UnstableStore(shx),
+    },
+    /* 0x9F */
+    Opcode {
+        mnemonic: "*SHA",
+        mode: Mode::AbsoluteY,
+        operation: Operation::UnstableStore(sha),
+    },
+    /* 0xA0 */
+    Opcode {
+        mnemonic: "LDY",
+        mode: Mode::Immediate,
+        operation: Operation::Read(ldy),
+    },
+    /* 0xA1 */
+    Opcode {
+        mnemonic: "LDA",
+        mode: Mode::IndirectX,
+        operation: Operation::Read(lda),
+    },
+    /* 0xA2 */
+    Opcode {
+        mnemonic: "LDX",
+        mode: Mode::Immediate,
+        operation: Operation::Read(ldx),
+    },
+    /* 0xA3 */
+    Opcode {
+        mnemonic: "*LAX",
+        mode: Mode::IndirectX,
+        operation: Operation::Read(lax),
+    },
+    /* 0xA4 */
+    Opcode {
+        mnemonic: "LDY",
+        mode: Mode::ZeroPage,
+        operation: Operation::Read(ldy),
+    },
+    /* 0xA5 */
+    Opcode {
+        mnemonic: "LDA",
+        mode: Mode::ZeroPage,
+        operation: Operation::Read(lda),
+    },
+    /* 0xA6 */
+    Opcode {
+        mnemonic: "LDX",
+        mode: Mode::ZeroPage,
+        operation: Operation::Read(ldx),
+    },
+    /* 0xA7 */
+    Opcode {
+        mnemonic: "*LAX",
+        mode: Mode::ZeroPage,
+        operation: Operation::Read(lax),
+    },
+    /* 0xA8 */
+    Opcode {
+        mnemonic: "TAY",
+        mode: Mode::Implied,
+        operation: Operation::Implied(tay),
+    },
+    /* 0xA9 */
+    Opcode {
+        mnemonic: "LDA",
+        mode: Mode::Immediate,
+        operation: Operation::Read(lda),
+    },
+    /* 0xAA */
+    Opcode {
+        mnemonic: "TAX",
+        mode: Mode::Implied,
+        operation: Operation::Implied(tax),
+    },
+    /* 0xAB */
+    Opcode {
+        mnemonic: "*LXA",
+        mode: Mode::Immediate,
+        operation: Operation::Read(lxa),
+    },
+    /* 0xAC */
+    Opcode {
+        mnemonic: "LDY",
+        mode: Mode::Absolute,
+        operation: Operation::Read(ldy),
+    },
+    /* 0xAD */
+    Opcode {
+        mnemonic: "LDA",
+        mode: Mode::Absolute,
+        operation: Operation::Read(lda),
+    },
+    /* 0xAE */
+    Opcode {
+        mnemonic: "LDX",
+        mode: Mode::Absolute,
+        operation: Operation::Read(ldx),
+    },
+    /* 0xAF */
+    Opcode {
+        mnemonic: "*LAX",
+        mode: Mode::Absolute,
+        operation: Operation::Read(lax),
+    },
+    /* 0xB0 */
+    Opcode {
+        mnemonic: "BCS",
+        mode: Mode::Relative,
+        operation: Operation::Branch(bcs),
+    },
+    /* 0xB1 */
+    Opcode {
+        mnemonic: "LDA",
+        mode: Mode::IndirectY,
+        operation: Operation::Read(lda),
+    },
+    /* 0xB2 */
+    Opcode {
+        mnemonic: "*JAM",
+        mode: Mode::Implied,
+        operation: Operation::Jam,
+    },
+    /* 0xB3 */
+    Opcode {
+        mnemonic: "*LAX",
+        mode: Mode::IndirectY,
+        operation: Operation::Read(lax),
+    },
+    /* 0xB4 */
+    Opcode {
+        mnemonic: "LDY",
+        mode: Mode::ZeroPageX,
+        operation: Operation::Read(ldy),
+    },
+    /* 0xB5 */
+    Opcode {
+        mnemonic: "LDA",
+        mode: Mode::ZeroPageX,
+        operation: Operation::Read(lda),
+    },
+    /* 0xB6 */
+    Opcode {
+        mnemonic: "LDX",
+        mode: Mode::ZeroPageY,
+        operation: Operation::Read(ldx),
+    },
+    /* 0xB7 */
+    Opcode {
+        mnemonic: "*LAX",
+        mode: Mode::ZeroPageY,
+        operation: Operation::Read(lax),
+    },
+    /* 0xB8 */
+    Opcode {
+        mnemonic: "CLV",
+        mode: Mode::Implied,
+        operation: Operation::Implied(clv),
+    },
+    /* 0xB9 */
+    Opcode {
+        mnemonic: "LDA",
+        mode: Mode::AbsoluteY,
+        operation: Operation::Read(lda),
+    },
+    /* 0xBA */
+    Opcode {
+        mnemonic: "TSX",
+        mode: Mode::Implied,
+        operation: Operation::Implied(tsx),
+    },
+    /* 0xBB */
+    Opcode {
+        mnemonic: "*LAS",
+        mode: Mode::AbsoluteY,
+        operation: Operation::Read(las),
+    },
+    /* 0xBC */
+    Opcode {
+        mnemonic: "LDY",
+        mode: Mode::AbsoluteX,
+        operation: Operation::Read(ldy),
+    },
+    /* 0xBD */
+    Opcode {
+        mnemonic: "LDA",
+        mode: Mode::AbsoluteX,
+        operation: Operation::Read(lda),
+    },
+    /* 0xBE */
+    Opcode {
+        mnemonic: "LDX",
+        mode: Mode::AbsoluteY,
+        operation: Operation::Read(ldx),
+    },
+    /* 0xBF */
+    Opcode {
+        mnemonic: "*LAX",
+        mode: Mode::AbsoluteY,
+        operation: Operation::Read(lax),
+    },
+    /* 0xC0 */
+    Opcode {
+        mnemonic: "CPY",
+        mode: Mode::Immediate,
+        operation: Operation::Read(cpy),
+    },
+    /* 0xC1 */
+    Opcode {
+        mnemonic: "CMP",
+        mode: Mode::IndirectX,
+        operation: Operation::Read(cmp),
+    },
+    /* 0xC2 */
+    Opcode {
+        mnemonic: "*NOP",
+        mode: Mode::Immediate,
+        operation: Operation::Read(nop_read),
+    },
+    /* 0xC3 */
+    Opcode {
+        mnemonic: "*DCP",
+        mode: Mode::IndirectX,
+        operation: Operation::ReadModifyWrite(dcp),
+    },
+    /* 0xC4 */
+    Opcode {
+        mnemonic: "CPY",
+        mode: Mode::ZeroPage,
+        operation: Operation::Read(cpy),
+    },
+    /* 0xC5 */
+    Opcode {
+        mnemonic: "CMP",
+        mode: Mode::ZeroPage,
+        operation: Operation::Read(cmp),
+    },
+    /* 0xC6 */
+    Opcode {
+        mnemonic: "DEC",
+        mode: Mode::ZeroPage,
+        operation: Operation::ReadModifyWrite(dec),
+    },
+    /* 0xC7 */
+    Opcode {
+        mnemonic: "*DCP",
+        mode: Mode::ZeroPage,
+        operation: Operation::ReadModifyWrite(dcp),
+    },
+    /* 0xC8 */
+    Opcode {
+        mnemonic: "INY",
+        mode: Mode::Implied,
+        operation: Operation::Implied(iny),
+    },
+    /* 0xC9 */
+    Opcode {
+        mnemonic: "CMP",
+        mode: Mode::Immediate,
+        operation: Operation::Read(cmp),
+    },
+    /* 0xCA */
+    Opcode {
+        mnemonic: "DEX",
+        mode: Mode::Implied,
+        operation: Operation::Implied(dex),
+    },
+    /* 0xCB */
+    Opcode {
+        mnemonic: "*AXS",
+        mode: Mode::Immediate,
+        operation: Operation::Read(axs),
+    },
+    /* 0xCC */
+    Opcode {
+        mnemonic: "CPY",
+        mode: Mode::Absolute,
+        operation: Operation::Read(cpy),
+    },
+    /* 0xCD */
+    Opcode {
+        mnemonic: "CMP",
+        mode: Mode::Absolute,
+        operation: Operation::Read(cmp),
+    },
+    /* 0xCE */
+    Opcode {
+        mnemonic: "DEC",
+        mode: Mode::Absolute,
+        operation: Operation::ReadModifyWrite(dec),
+    },
+    /* 0xCF */
+    Opcode {
+        mnemonic: "*DCP",
+        mode: Mode::Absolute,
+        operation: Operation::ReadModifyWrite(dcp),
+    },
+    /* 0xD0 */
+    Opcode {
+        mnemonic: "BNE",
+        mode: Mode::Relative,
+        operation: Operation::Branch(bne),
+    },
+    /* 0xD1 */
+    Opcode {
+        mnemonic: "CMP",
+        mode: Mode::IndirectY,
+        operation: Operation::Read(cmp),
+    },
+    /* 0xD2 */
+    Opcode {
+        mnemonic: "*JAM",
+        mode: Mode::Implied,
+        operation: Operation::Jam,
+    },
+    /* 0xD3 */
+    Opcode {
+        mnemonic: "*DCP",
+        mode: Mode::IndirectY,
+        operation: Operation::ReadModifyWrite(dcp),
+    },
+    /* 0xD4 */
+    Opcode {
+        mnemonic: "*NOP",
+        mode: Mode::ZeroPageX,
+        operation: Operation::Read(nop_read),
+    },
+    /* 0xD5 */
+    Opcode {
+        mnemonic: "CMP",
+        mode: Mode::ZeroPageX,
+        operation: Operation::Read(cmp),
+    },
+    /* 0xD6 */
+    Opcode {
+        mnemonic: "DEC",
+        mode: Mode::ZeroPageX,
+        operation: Operation::ReadModifyWrite(dec),
+    },
+    /* 0xD7 */
+    Opcode {
+        mnemonic: "*DCP",
+        mode: Mode::ZeroPageX,
+        operation: Operation::ReadModifyWrite(dcp),
+    },
+    /* 0xD8 */
+    Opcode {
+        mnemonic: "CLD",
+        mode: Mode::Implied,
+        operation: Operation::Implied(cld),
+    },
+    /* 0xD9 */
+    Opcode {
+        mnemonic: "CMP",
+        mode: Mode::AbsoluteY,
+        operation: Operation::Read(cmp),
+    },
+    /* 0xDA */
+    Opcode {
+        mnemonic: "*NOP",
+        mode: Mode::Implied,
+        operation: Operation::Implied(nop),
+    },
+    /* 0xDB */
+    Opcode {
+        mnemonic: "*DCP",
+        mode: Mode::AbsoluteY,
+        operation: Operation::ReadModifyWrite(dcp),
+    },
+    /* 0xDC */
+    Opcode {
+        mnemonic: "*NOP",
+        mode: Mode::AbsoluteX,
+        operation: Operation::Read(nop_read),
+    },
+    /* 0xDD */
+    Opcode {
+        mnemonic: "CMP",
+        mode: Mode::AbsoluteX,
+        operation: Operation::Read(cmp),
+    },
+    /* 0xDE */
+    Opcode {
+        mnemonic: "DEC",
+        mode: Mode::AbsoluteX,
+        operation: Operation::ReadModifyWrite(dec),
+    },
+    /* 0xDF */
+    Opcode {
+        mnemonic: "*DCP",
+        mode: Mode::AbsoluteX,
+        operation: Operation::ReadModifyWrite(dcp),
+    },
+    /* 0xE0 */
+    Opcode {
+        mnemonic: "CPX",
+        mode: Mode::Immediate,
+        operation: Operation::Read(cpx),
+    },
+    /* 0xE1 */
+    Opcode {
+        mnemonic: "SBC",
+        mode: Mode::IndirectX,
+        operation: Operation::Read(sbc),
+    },
+    /* 0xE2 */
+    Opcode {
+        mnemonic: "*NOP",
+        mode: Mode::Immediate,
+        operation: Operation::Read(nop_read),
+    },
+    /* 0xE3 */
+    Opcode {
+        mnemonic: "*ISB",
+        mode: Mode::IndirectX,
+        operation: Operation::ReadModifyWrite(isc),
+    },
+    /* 0xE4 */
+    Opcode {
+        mnemonic: "CPX",
+        mode: Mode::ZeroPage,
+        operation: Operation::Read(cpx),
+    },
+    /* 0xE5 */
+    Opcode {
+        mnemonic: "SBC",
+        mode: Mode::ZeroPage,
+        operation: Operation::Read(sbc),
+    },
+    /* 0xE6 */
+    Opcode {
+        mnemonic: "INC",
+        mode: Mode::ZeroPage,
+        operation: Operation::ReadModifyWrite(inc),
+    },
+    /* 0xE7 */
+    Opcode {
+        mnemonic: "*ISB",
+        mode: Mode::ZeroPage,
+        operation: Operation::ReadModifyWrite(isc),
+    },
+    /* 0xE8 */
+    Opcode {
+        mnemonic: "INX",
+        mode: Mode::Implied,
+        operation: Operation::Implied(inx),
+    },
+    /* 0xE9 */
+    Opcode {
+        mnemonic: "SBC",
+        mode: Mode::Immediate,
+        operation: Operation::Read(sbc),
+    },
+    /* 0xEA */
+    Opcode {
+        mnemonic: "NOP",
+        mode: Mode::Implied,
+        operation: Operation::Implied(nop),
+    },
+    /* 0xEB */
+    Opcode {
+        mnemonic: "*SBC",
+        mode: Mode::Immediate,
+        operation: Operation::Read(sbc),
+    },
+    /* 0xEC */
+    Opcode {
+        mnemonic: "CPX",
+        mode: Mode::Absolute,
+        operation: Operation::Read(cpx),
+    },
+    /* 0xED */
+    Opcode {
+        mnemonic: "SBC",
+        mode: Mode::Absolute,
+        operation: Operation::Read(sbc),
+    },
+    /* 0xEE */
+    Opcode {
+        mnemonic: "INC",
+        mode: Mode::Absolute,
+        operation: Operation::ReadModifyWrite(inc),
+    },
+    /* 0xEF */
+    Opcode {
+        mnemonic: "*ISB",
+        mode: Mode::Absolute,
+        operation: Operation::ReadModifyWrite(isc),
+    },
+    /* 0xF0 */
+    Opcode {
+        mnemonic: "BEQ",
+        mode: Mode::Relative,
+        operation: Operation::Branch(beq),
+    },
+    /* 0xF1 */
+    Opcode {
+        mnemonic: "SBC",
+        mode: Mode::IndirectY,
+        operation: Operation::Read(sbc),
+    },
+    /* 0xF2 */
+    Opcode {
+        mnemonic: "*JAM",
+        mode: Mode::Implied,
+        operation: Operation::Jam,
+    },
+    /* 0xF3 */
+    Opcode {
+        mnemonic: "*ISB",
+        mode: Mode::IndirectY,
+        operation: Operation::ReadModifyWrite(isc),
+    },
+    /* 0xF4 */
+    Opcode {
+        mnemonic: "*NOP",
+        mode: Mode::ZeroPageX,
+        operation: Operation::Read(nop_read),
+    },
+    /* 0xF5 */
+    Opcode {
+        mnemonic: "SBC",
+        mode: Mode::ZeroPageX,
+        operation: Operation::Read(sbc),
+    },
+    /* 0xF6 */
+    Opcode {
+        mnemonic: "INC",
+        mode: Mode::ZeroPageX,
+        operation: Operation::ReadModifyWrite(inc),
+    },
+    /* 0xF7 */
+    Opcode {
+        mnemonic: "*ISB",
+        mode: Mode::ZeroPageX,
+        operation: Operation::ReadModifyWrite(isc),
+    },
+    /* 0xF8 */
+    Opcode {
+        mnemonic: "SED",
+        mode: Mode::Implied,
+        operation: Operation::Implied(sed),
+    },
+    /* 0xF9 */
+    Opcode {
+        mnemonic: "SBC",
+        mode: Mode::AbsoluteY,
+        operation: Operation::Read(sbc),
+    },
+    /* 0xFA */
+    Opcode {
+        mnemonic: "*NOP",
+        mode: Mode::Implied,
+        operation: Operation::Implied(nop),
+    },
+    /* 0xFB */
+    Opcode {
+        mnemonic: "*ISB",
+        mode: Mode::AbsoluteY,
+        operation: Operation::ReadModifyWrite(isc),
+    },
+    /* 0xFC */
+    Opcode {
+        mnemonic: "*NOP",
+        mode: Mode::AbsoluteX,
+        operation: Operation::Read(nop_read),
+    },
+    /* 0xFD */
+    Opcode {
+        mnemonic: "SBC",
+        mode: Mode::AbsoluteX,
+        operation: Operation::Read(sbc),
+    },
+    /* 0xFE */
+    Opcode {
+        mnemonic: "INC",
+        mode: Mode::AbsoluteX,
+        operation: Operation::ReadModifyWrite(inc),
+    },
+    /* 0xFF */
+    Opcode {
+        mnemonic: "*ISB",
+        mode: Mode::AbsoluteX,
+        operation: Operation::ReadModifyWrite(isc),
+    },
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn official_opcodes_count() {
+        let official = OPCODES
+            .iter()
+            .filter(|o| !o.mnemonic.starts_with('*'))
+            .count();
+        assert_eq!(official, 151);
+    }
+
+    #[test]
+    fn known_entries() {
+        assert_eq!(OPCODES[0xa4].mnemonic, "LDY");
+        assert_eq!(OPCODES[0xa4].mode, Mode::ZeroPage);
+        assert_eq!(OPCODES[0xf0].mnemonic, "BEQ");
+        assert_eq!(OPCODES[0x6c].mode, Mode::Indirect);
+        assert_eq!(OPCODES[0xe6].mnemonic, "INC");
+        assert_eq!(OPCODES[0x0b].mnemonic, "*ANC");
+    }
+}

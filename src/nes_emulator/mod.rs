@@ -14,8 +14,6 @@ use std::rc::Rc;
 use std::sync::LazyLock;
 
 use crate::cartridge::Cartridge;
-use crate::cpu::instructions::INSTRUCTION_TABLE;
-use crate::cpu::opcodes::OPCODES;
 use crate::cpu::Cpu;
 
 pub struct NesEmulator {
@@ -59,55 +57,32 @@ impl NesEmulator {
         self.cpu.bus.apu.start();
         self.cpu.bus.ppu.start();
         self.cpu.start(entry_point);
-        self.cpu.bus.ppu.next();
-        self.cpu.bus.ppu.next();
-        self.cpu.bus.ppu.next();
     }
 
-    /// Execute one CPU cycle (and the matching 3 PPU cycles).
+    /// Execute one CPU instruction (the PPU and APU run during each of its cycles).
     ///
-    /// Returns true when a frame has just been completed.
+    /// Returns true when a frame has been completed.
     pub fn step(&mut self) -> bool {
-        // Interrupts are taken between two instructions
-        if self.cpu.get_remaining_cycles() == 0 {
-            if self.cpu.bus.interrupt.borrow_mut().check_and_clear_nmi() {
-                self.cpu.nmi();
-            } else if !self.cpu.get_interrupt_flag() && self.is_irq_line_active() {
-                self.cpu.irq();
-            }
-        }
-        let stall_cycles = self.cpu.bus.tick_apu();
-        if stall_cycles > 0 {
-            self.cpu.stall(stall_cycles);
-        }
-        self.cpu.next();
-        self.cpu.bus.ppu.next();
-        self.cpu.bus.ppu.next();
-        self.cpu.bus.ppu.next();
-
-        if self.is_test_mode && self.cpu.get_remaining_cycles() == 0 {
+        if self.is_test_mode {
             let cpu_status = self.cpu.get_status();
             let ppu_status = self.cpu.bus.ppu.get_status();
             self.check_test(cpu_status, ppu_status);
         }
 
-        if self.log_file.is_some() && self.cpu.get_remaining_cycles() == 0 {
+        if self.log_file.is_some() {
             let log = self.get_status_log();
             if let Some(log_file) = self.log_file.as_mut() {
                 writeln!(log_file, "{}", log).expect("Cannot write execution log");
             }
         }
 
+        self.cpu.step();
+
         self.cpu
             .bus
             .interrupt
             .borrow_mut()
             .check_and_clear_frame_updated()
-    }
-
-    /// IRQ is level triggered: it stays active until the APU or the mapper acknowledges it
-    fn is_irq_line_active(&mut self) -> bool {
-        self.cpu.bus.apu.irq_line() || self.cpu.bus.interrupt.borrow_mut().check_and_clear_irq()
     }
 
     /// Run until the end of the current frame. Returns false if the reference log test ended
@@ -309,7 +284,7 @@ impl NesEmulator {
         let opcode = self.cpu.bus.peek(cpu_status.program_counter);
         let mut opcode_arg_1 = "  ".to_string();
         let mut opcode_arg_2 = "  ".to_string();
-        if OPCODES[&opcode].len > 1 {
+        if self.cpu.instruction_length() > 1 {
             opcode_arg_1 = format!(
                 "{:02x}",
                 self.cpu
@@ -317,7 +292,7 @@ impl NesEmulator {
                     .peek(cpu_status.program_counter.wrapping_add(1))
             );
         }
-        if OPCODES[&opcode].len > 2 {
+        if self.cpu.instruction_length() > 2 {
             opcode_arg_2 = format!(
                 "{:02x}",
                 self.cpu
@@ -333,7 +308,7 @@ impl NesEmulator {
             opcode,
             opcode_arg_1,
             opcode_arg_2,
-            INSTRUCTION_TABLE[opcode as usize].get_syntax(&self.cpu),
+            self.cpu.disassemble(),
             cpu_status.accumulator,
             cpu_status.x_register,
             cpu_status.y_register,
@@ -389,7 +364,7 @@ impl NesEmulator {
         let opcode = self.cpu.bus.peek(cpu_status.program_counter);
         let mut opcode_arg_1 = "  ".to_string();
         let mut opcode_arg_2 = "  ".to_string();
-        if OPCODES[&opcode].len > 1 {
+        if self.cpu.instruction_length() > 1 {
             opcode_arg_1 = format!(
                 "{:02x}",
                 self.cpu
@@ -397,7 +372,7 @@ impl NesEmulator {
                     .peek(cpu_status.program_counter.wrapping_add(1))
             );
         }
-        if OPCODES[&opcode].len > 2 {
+        if self.cpu.instruction_length() > 2 {
             opcode_arg_2 = format!(
                 "{:02x}",
                 self.cpu
@@ -413,7 +388,7 @@ impl NesEmulator {
             opcode,
             opcode_arg_1,
             opcode_arg_2,
-            INSTRUCTION_TABLE[opcode as usize].get_syntax(&self.cpu),
+            self.cpu.disassemble(),
             cpu_status.accumulator,
             cpu_status.x_register,
             cpu_status.y_register,
@@ -445,7 +420,7 @@ struct LogFileLine {
     pub x_register: u8,
     pub y_register: u8,
     pub status_register: u8,
-    pub total_cycles: u32,
+    pub total_cycles: u64,
     pub col: u16,
     pub line: u16,
 }
@@ -473,7 +448,7 @@ impl LogFileLine {
             x_register: u8::from_str_radix(&result1["X"], 16).unwrap(),
             y_register: u8::from_str_radix(&result1["Y"], 16).unwrap(),
             status_register: u8::from_str_radix(&result1["P"], 16).unwrap(),
-            total_cycles: result2["CYC"].parse::<u32>().unwrap(),
+            total_cycles: result2["CYC"].parse::<u64>().unwrap(),
             line: result3[1].parse::<u16>().unwrap(),
             col: result3[2].parse::<u16>().unwrap(),
         }

@@ -1,16 +1,26 @@
-//! CPU component
-
-// CPU implementation exemple :https://github.com/takahirox/riscv-rust/blob/master/src/cpu.rs
+//! CPU component: a cycle accurate 6502 (Ricoh 2A03, without decimal mode)
+//!
+//! Every memory access takes exactly one CPU cycle, and the bus runs the PPU and the
+//! APU during that cycle. Instructions are written as the sequence of bus accesses the
+//! real CPU performs (including dummy reads and writes), so that cycle counts, timing
+//! of register accesses and interrupt latency come out naturally.
+//! See https://www.nesdev.org/wiki/CPU and https://www.nesdev.org/6502_cpu.txt
 
 use crate::bus::memory::Bus;
 use crate::cartridge::Cartridge;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-pub mod instructions;
+pub mod addressing;
 pub mod opcodes;
+mod operations;
 
-use instructions::INSTRUCTION_TABLE;
+use addressing::Mode;
+use opcodes::{Operation, OPCODES};
+
+const NMI_VECTOR: u16 = 0xfffa;
+const RESET_VECTOR: u16 = 0xfffc;
+const IRQ_VECTOR: u16 = 0xfffe;
 
 pub struct Status {
     pub program_counter: u16,
@@ -19,7 +29,7 @@ pub struct Status {
     pub x_register: u8,
     pub y_register: u8,
     pub status_register: u8,
-    pub total_cycles: u32,
+    pub total_cycles: u64,
 }
 
 pub struct Cpu {
@@ -36,17 +46,22 @@ pub struct Cpu {
     // Flags
     negative: bool,
     overflow: bool,
-    break_flag: bool,
     decimal: bool,
     interrupt: bool,
     zero: bool,
     carry: bool,
 
-    // Other states
-    total_cycles: u32,
-    remaining_cycles: u32,
-    additionnal_cycles: u32,
-    compteur: u32,
+    // Interrupt polling, updated at the end of every cycle.
+    // The decision to take an interrupt is made on the second to last cycle of an
+    // instruction, hence the `previous_*` values.
+    previous_nmi_line: bool,
+    need_nmi: bool,
+    previous_need_nmi: bool,
+    run_irq: bool,
+    previous_run_irq: bool,
+
+    /// Set by the JAM opcodes, which freeze the CPU until reset
+    is_jammed: bool,
 }
 
 impl Cpu {
@@ -60,475 +75,334 @@ impl Cpu {
             stack_pointer: 0,
             negative: false,
             overflow: false,
-            break_flag: false,
             decimal: false,
             interrupt: true,
             zero: false,
             carry: false,
-            total_cycles: 0,
-            remaining_cycles: 0,
-            additionnal_cycles: 0,
-            compteur: 0,
+            previous_nmi_line: false,
+            need_nmi: false,
+            previous_need_nmi: false,
+            run_irq: false,
+            previous_run_irq: false,
+            is_jammed: false,
         }
     }
 
-    /// CPU initialisation function
+    /// Power on: runs the 7-cycle reset sequence. `entry_point` overrides the reset vector
     pub fn start(&mut self, entry_point: Option<u16>) {
-        //!Execute 6502 Start sequence
-
-        // Default is equivalent to JMP ($FFFC)
-        self.program_counter = match entry_point {
-            Some(address) => address,
-            None => self.bus.read_rom_16(0xfffc),
-        };
-
-        //Start sequence push stack three time
-        self.push(0);
-        self.push(0);
-        self.push(0);
-        self.total_cycles = 7; // Cout de l'init
-        self.remaining_cycles = 7 - 1;
+        self.stack_pointer = 0;
+        self.reset_sequence();
+        if let Some(address) = entry_point {
+            self.program_counter = address;
+        }
     }
 
-    /// Delay the CPU, e.g. while the DMC reads a sample from memory
-    pub fn stall(&mut self, cycles: u32) {
-        self.remaining_cycles += cycles;
-    }
-
-    /// Reset button: reload PC from the reset vector, SP decreases by 3, interrupts disabled
+    /// Reset button: same sequence as power on, registers other than SP and I are kept
     pub fn reset(&mut self) {
-        self.program_counter = self.bus.read_rom_16(0xfffc);
-        self.stack_pointer = self.stack_pointer.wrapping_sub(3);
-        self.interrupt = true;
-        self.remaining_cycles = 7 - 1;
+        self.is_jammed = false;
+        self.reset_sequence();
     }
 
-    /// Execute the next CPU cycles.
-    ///
-    /// If There are remaining cycles from previous opcode execution, does noting.
-    /// Otherwise, execute the next opcode
-    pub fn next(&mut self) {
-        if self.remaining_cycles > 0 {
-            self.remaining_cycles -= 1;
+    /// Like an interrupt, but the 3 stack writes are turned into reads
+    fn reset_sequence(&mut self) {
+        self.dummy_read(self.program_counter);
+        self.dummy_read(self.program_counter);
+        for _ in 0..3 {
+            self.dummy_read(0x0100 | self.stack_pointer as u16);
+            self.stack_pointer = self.stack_pointer.wrapping_sub(1);
+        }
+        self.interrupt = true;
+        self.program_counter = self.read_16(RESET_VECTOR);
+    }
+
+    /// Execute one instruction, then the pending interrupt if any
+    pub fn step(&mut self) {
+        if self.is_jammed {
+            // The CPU is stuck, but the rest of the console keeps running
+            self.dummy_read(self.program_counter);
             return;
         }
+        let opcode = self.fetch();
+        self.execute(opcode);
 
-        let opcode = self.bus.read_rom(self.program_counter) as usize;
-        let cpu_instruction = &INSTRUCTION_TABLE[opcode];
-
-        let instruction_result = (cpu_instruction.operation)(self);
-
-        //let (step, remaining_cycles) = cpu_instruction(self);
-
-        self.remaining_cycles = instruction_result.remaining_cycles + self.additionnal_cycles;
-        self.total_cycles += self.remaining_cycles;
-        self.remaining_cycles -= 1; // Do not count current cycle twice
-        self.additionnal_cycles = 0;
-        self.program_counter = self.program_counter.wrapping_add(instruction_result.step);
-        self.compteur += 1;
+        if self.previous_run_irq || self.previous_need_nmi {
+            self.interrupt_sequence();
+        }
     }
 
-    /// Get interrup flag status. Required for emulator to raise IRQ
-    pub fn get_interrupt_flag(&self) -> bool {
-        self.interrupt
+    fn execute(&mut self, opcode: u8) {
+        let instruction = &OPCODES[opcode as usize];
+        let mode = instruction.mode;
+        match instruction.operation {
+            Operation::Read(operation) => {
+                let value = if mode == Mode::Immediate {
+                    self.fetch()
+                } else {
+                    let address = self.operand_address(mode, false);
+                    self.read(address)
+                };
+                operation(self, value);
+            }
+            Operation::Write(operation) => {
+                let address = self.operand_address(mode, true);
+                let value = operation(self);
+                self.write(address, value);
+            }
+            Operation::ReadModifyWrite(operation) => {
+                if mode == Mode::Accumulator {
+                    self.dummy_read(self.program_counter);
+                    self.accumulator = operation(self, self.accumulator);
+                } else {
+                    let address = self.operand_address(mode, true);
+                    let value = self.read(address);
+                    // The original value is written back while the result is computed
+                    self.write(address, value);
+                    let result = operation(self, value);
+                    self.write(address, result);
+                }
+            }
+            Operation::Implied(operation) => {
+                self.dummy_read(self.program_counter);
+                operation(self);
+            }
+            Operation::Branch(condition) => self.branch(condition(self)),
+            Operation::UnstableStore(operation) => self.unstable_store(mode, operation),
+            Operation::Jmp => {
+                let address = self.fetch_16();
+                self.program_counter = if mode == Mode::Indirect {
+                    self.read_16_in_page(address)
+                } else {
+                    address
+                };
+            }
+            Operation::Jsr => {
+                let low = self.fetch();
+                self.dummy_read(0x0100 | self.stack_pointer as u16);
+                self.push((self.program_counter >> 8) as u8);
+                self.push(self.program_counter as u8);
+                let high = self.read(self.program_counter);
+                self.program_counter = u16::from_le_bytes([low, high]);
+            }
+            Operation::Rts => {
+                self.dummy_read(self.program_counter);
+                self.dummy_read(0x0100 | self.stack_pointer as u16);
+                let low = self.pull();
+                let high = self.pull();
+                self.program_counter = u16::from_le_bytes([low, high]);
+                self.dummy_read(self.program_counter);
+                self.program_counter = self.program_counter.wrapping_add(1);
+            }
+            Operation::Rti => {
+                self.dummy_read(self.program_counter);
+                self.dummy_read(0x0100 | self.stack_pointer as u16);
+                let status = self.pull();
+                self.set_status_register(status);
+                let low = self.pull();
+                let high = self.pull();
+                self.program_counter = u16::from_le_bytes([low, high]);
+            }
+            Operation::Brk => {
+                self.fetch(); // Padding byte
+                self.push((self.program_counter >> 8) as u8);
+                self.push(self.program_counter as u8);
+                // An NMI occurring now hijacks the BRK: its vector is used instead
+                let vector = if self.need_nmi {
+                    self.need_nmi = false;
+                    NMI_VECTOR
+                } else {
+                    IRQ_VECTOR
+                };
+                self.push(self.get_status_register() | 0x10); // B flag set
+                self.interrupt = true;
+                self.program_counter = self.read_16(vector);
+                // The first instruction of the handler always runs before another interrupt
+                self.previous_need_nmi = false;
+            }
+            Operation::Push(operation) => {
+                self.dummy_read(self.program_counter);
+                let value = operation(self);
+                self.push(value);
+            }
+            Operation::Pull(operation) => {
+                self.dummy_read(self.program_counter);
+                self.dummy_read(0x0100 | self.stack_pointer as u16);
+                let value = self.pull();
+                operation(self, value);
+            }
+            Operation::Jam => {
+                log::error!(
+                    "CPU jammed by opcode 0x{:02x} at 0x{:04x}",
+                    opcode,
+                    self.program_counter.wrapping_sub(1)
+                );
+                self.is_jammed = true;
+            }
+        }
     }
 
-    /// Raises an NMI interruption
-    pub fn nmi(&mut self) {
-        self.general_interrupt(0xfffa);
+    /// Relative branch: 2 cycles, +1 if taken, +1 more if the target is on another page
+    fn branch(&mut self, is_taken: bool) {
+        let offset = self.fetch() as i8;
+        if !is_taken {
+            return;
+        }
+        // A taken branch that does not cross a page delays an IRQ by one instruction
+        if self.run_irq && !self.previous_run_irq {
+            self.run_irq = false;
+        }
+        self.dummy_read(self.program_counter);
+        let target = self.program_counter.wrapping_add(offset as u16);
+        if target & 0xff00 != self.program_counter & 0xff00 {
+            self.dummy_read((self.program_counter & 0xff00) | (target & 0x00ff));
+        }
+        self.program_counter = target;
     }
 
-    /// Raises an IRQ interruption
-    pub fn irq(&mut self) {
-        self.general_interrupt(0xfffe);
+    /// SHA, SHX, SHY, TAS: store a register ANDed with the high byte of the address + 1.
+    /// When the indexing crosses a page, the stored value also replaces the high byte
+    /// of the address (unstable on hardware, this is the commonly observed behaviour).
+    fn unstable_store(&mut self, mode: Mode, operation: fn(&mut Cpu) -> u8) {
+        let (base, index) = match mode {
+            Mode::AbsoluteX => (self.fetch_16(), self.x_register),
+            Mode::AbsoluteY => (self.fetch_16(), self.y_register),
+            _ => {
+                // (Indirect),Y
+                let pointer = self.fetch();
+                (self.read_16_zero_page(pointer), self.y_register)
+            }
+        };
+        let address = base.wrapping_add(index as u16);
+        self.dummy_read((base & 0xff00) | (address & 0x00ff));
+        let value = operation(self) & ((base >> 8) as u8).wrapping_add(1);
+        let address = if address & 0xff00 != base & 0xff00 {
+            ((value as u16) << 8) | (address & 0x00ff)
+        } else {
+            address
+        };
+        self.write(address, value);
     }
 
-    /// General interruption sequence used for NMI and IRQ
-    ///
-    /// Interruptions last for 7 CPU cycles
-    fn general_interrupt(&mut self, address: u16) {
+    /// IRQ and NMI sequence, 7 cycles
+    fn interrupt_sequence(&mut self) {
+        self.dummy_read(self.program_counter);
+        self.dummy_read(self.program_counter);
         self.push((self.program_counter >> 8) as u8);
-        self.push((self.program_counter & 255) as u8);
-        self.push(self.get_status_register() & 0b11101111); // NMI and IRQ set break flag to 0
-
-        // Interrupts are disabled while the handler runs
+        self.push(self.program_counter as u8);
+        // The vector is chosen after pushing PC: an NMI can still hijack an IRQ
+        let vector = if self.need_nmi {
+            self.need_nmi = false;
+            NMI_VECTOR
+        } else {
+            IRQ_VECTOR
+        };
+        self.push(self.get_status_register()); // B flag clear
         self.interrupt = true;
-
-        self.program_counter = self.bus.read_rom_16(address);
-        self.remaining_cycles = 7 - 1; // do not count current cycle twice
-        self.total_cycles += 7
+        self.program_counter = self.read_16(vector);
     }
 
-    /// Returns the P register which contains the flag status.
-    ///
-    /// Bit 5 is always set to 1
+    /// End of every CPU cycle: sample the interrupt lines
+    fn poll_interrupts(&mut self) {
+        self.previous_need_nmi = self.need_nmi;
+        // NMI is edge triggered
+        let nmi_line = self.bus.nmi_line();
+        if nmi_line && !self.previous_nmi_line {
+            self.need_nmi = true;
+        }
+        self.previous_nmi_line = nmi_line;
+
+        // IRQ is level triggered and masked by the I flag
+        self.previous_run_irq = self.run_irq;
+        self.run_irq = self.bus.irq_line() && !self.interrupt;
+    }
+
+    // ---------------------------------------------------------------- Bus accesses
+    // Each one is a CPU cycle.
+
+    fn read(&mut self, address: u16) -> u8 {
+        let value = self.bus.cpu_read(address);
+        self.poll_interrupts();
+        value
+    }
+
+    /// Read whose value is ignored, but which still happens on the bus (with side effects)
+    fn dummy_read(&mut self, address: u16) {
+        self.read(address);
+    }
+
+    fn write(&mut self, address: u16, value: u8) {
+        self.bus.cpu_write(address, value);
+        self.poll_interrupts();
+    }
+
+    /// Read the byte at PC and move PC forward
+    fn fetch(&mut self) -> u8 {
+        let value = self.read(self.program_counter);
+        self.program_counter = self.program_counter.wrapping_add(1);
+        value
+    }
+
+    fn fetch_16(&mut self) -> u16 {
+        let low = self.fetch();
+        let high = self.fetch();
+        u16::from_le_bytes([low, high])
+    }
+
+    fn read_16(&mut self, address: u16) -> u16 {
+        let low = self.read(address);
+        let high = self.read(address.wrapping_add(1));
+        u16::from_le_bytes([low, high])
+    }
+
+    /// 16-bit read where the high byte does not cross the page ($xxFF -> $xx00)
+    fn read_16_in_page(&mut self, address: u16) -> u16 {
+        let low = self.read(address);
+        let high = self.read((address & 0xff00) | (address.wrapping_add(1) & 0x00ff));
+        u16::from_le_bytes([low, high])
+    }
+
+    fn read_16_zero_page(&mut self, pointer: u8) -> u16 {
+        self.read_16_in_page(pointer as u16)
+    }
+
+    fn push(&mut self, value: u8) {
+        self.write(0x0100 | self.stack_pointer as u16, value);
+        self.stack_pointer = self.stack_pointer.wrapping_sub(1);
+    }
+
+    fn pull(&mut self) -> u8 {
+        self.stack_pointer = self.stack_pointer.wrapping_add(1);
+        self.read(0x0100 | self.stack_pointer as u16)
+    }
+
+    // ---------------------------------------------------------------- Flags
+
+    /// P register. Bit 5 is always set, the B flag only exists on the stack
     fn get_status_register(&self) -> u8 {
         ((self.negative as u8) << 7)
             | ((self.overflow as u8) << 6)
             | (1 << 5)
-            | ((self.break_flag as u8) << 4)
             | ((self.decimal as u8) << 3)
             | ((self.interrupt as u8) << 2)
             | ((self.zero as u8) << 1)
             | (self.carry as u8)
     }
 
-    /// Set the P register which contains the flag status.
-    ///
-    /// When setting the P Register, the break flag is not set.
-    fn set_status_register(&mut self, status_register: u8) {
-        self.carry = (status_register & 1) != 0;
-        self.zero = ((status_register >> 1) & 1) != 0;
-        self.interrupt = ((status_register >> 2) & 1) != 0;
-        self.decimal = ((status_register >> 3) & 1) != 0;
-        //self.flagB =      (status_register >> 4) & 1;
-        self.break_flag = false;
-        self.overflow = ((status_register >> 6) & 1) != 0;
-        self.negative = ((status_register >> 7) & 1) != 0;
+    fn set_status_register(&mut self, value: u8) {
+        self.carry = value & 0x01 != 0;
+        self.zero = value & 0x02 != 0;
+        self.interrupt = value & 0x04 != 0;
+        self.decimal = value & 0x08 != 0;
+        self.overflow = value & 0x40 != 0;
+        self.negative = value & 0x80 != 0;
     }
 
-    /// Push value into stack
-    fn push(&mut self, value: u8) {
-        self.bus
-            .write_rom(0x0100 | (self.stack_pointer as u16), value);
-        self.stack_pointer = self.stack_pointer.wrapping_sub(1); // Stack wraps around page 1
-    }
-
-    /// Pop/Pull value from stack
-    fn pull(&mut self) -> u8 {
-        self.stack_pointer = self.stack_pointer.wrapping_add(1); // Stack wraps around page 1
-        self.bus.read_rom(0x0100 | (self.stack_pointer as u16))
-    }
-
-    /// Get 8 bit immediate value on PC + 1
-    fn get_immediate(&mut self) -> u8 {
-        self.bus.read_rom(self.program_counter.wrapping_add(1))
-    }
-
-    /// Write val into Zero Page memory. Address is given as opcode 1-byte argument
-    fn set_zero_page(&mut self, value: u8) {
-        let address = self.get_zero_page_address();
-        self.bus.write_rom(address, value);
-    }
-
-    /// Get ZeroPage address to be used for current opcode. Alias to get_immediate
-    fn get_zero_page_address(&mut self) -> u16 {
-        self.get_immediate() as u16
-    }
-
-    /// Get val from Zero Page MEMORY. Address is given as opcode 1-byte argument
-    fn get_zero_page_value(&mut self) -> u8 {
-        let address = self.get_immediate() as u16;
-        self.bus.read_rom(address)
-    }
-
-    /// Write val into Zero Page MEMORY. Address is given as opcode 1-byte argument and X register
-    fn set_zero_page_x(&mut self, value: u8) {
-        let address = self.get_zero_page_x_address();
-        self.bus.write_rom(address, value);
-    }
-
-    /// Get ZeroPage address to be used for current opcode and X register
-    fn get_zero_page_x_address(&mut self) -> u16 {
-        self.get_immediate().wrapping_add(self.x_register) as u16 // Wraps within zero page
-    }
-
-    /// Get value at ZeroPage address to be used for current opcode and X register
-    fn get_zero_page_x_value(&mut self) -> u8 {
-        let address = self.get_zero_page_x_address();
-        self.bus.read_rom(address)
-    }
-
-    /// Write val into Zero Page MEMORY. Address is given as opcode 1-byte argument and Y register
-    fn set_zero_page_y(&mut self, value: u8) {
-        let address = self.get_zero_page_y_address();
-        self.bus.write_rom(address, value);
-    }
-
-    /// Get ZeroPage address to be used for current opcode and Y register
-    fn get_zero_page_y_address(&mut self) -> u16 {
-        self.get_immediate().wrapping_add(self.y_register) as u16 // Wraps within zero page
-    }
-
-    /// Get value at ZeroPage address to be used for current opcode and Y register
-    fn get_zero_page_y_value(&mut self) -> u8 {
-        let address = self.get_zero_page_y_address();
-        self.bus.read_rom(address)
-    }
-
-    /// Write val into MEMORY. Address is given as opcode 2-byte argument
-    fn set_absolute(&mut self, value: u8) {
-        let address = self.get_absolute_address();
-        self.bus.write_rom(address, value);
-    }
-
-    /// Get address given as opcode 2-byte argument
-    fn get_absolute_address(&mut self) -> u16 {
-        self.bus.read_rom_16(self.program_counter.wrapping_add(1))
-    }
-
-    /// Get val from MEMORY. Address is given as opcode 2-byte argument
-    fn get_absolute_value(&mut self) -> u8 {
-        let address = self.get_absolute_address();
-        self.bus.read_rom(address)
-    }
-
-    /// Write val into MEMORY. Address is given as opcode 2-byte argument and X register
-    /// additionnal is boolean to fnine if this instruction will require extra cycles on page crossing
-    fn set_absolute_x(&mut self, value: u8, is_additionnal: bool) {
-        let address = self.get_absolute_x_address(is_additionnal);
-        self.bus.write_rom(address, value);
-    }
-
-    /// Get address given as opcode 2-byte argument and X register
-    fn get_absolute_x_address(&mut self, is_additionnal: bool) -> u16 {
-        let address = self.get_absolute_address();
-        let target_address = address.wrapping_add(self.x_register as u16);
-        if is_additionnal && address & 0xFF00 != target_address & 0xff00 {
-            self.additionnal_cycles += 1;
-        }
-        target_address
-    }
-
-    /// Get val from MEMORY. Address is given as opcode 2-byte argument and X register
-    fn get_absolute_x_value(&mut self, is_additionnal: bool) -> u8 {
-        let address = self.get_absolute_x_address(is_additionnal);
-        self.bus.read_rom(address)
-    }
-
-    /// Write val into MEMORY. Address is given as opcode 2-byte argument and Y register
-    fn set_absolute_y(&mut self, value: u8, is_additionnal: bool) {
-        let address = self.get_absolute_y_address(is_additionnal);
-        self.bus.write_rom(address, value);
-    }
-
-    /// Get address given as opcode 2-byte argument and Y register
-    fn get_absolute_y_address(&mut self, is_additionnal: bool) -> u16 {
-        let address = self.get_absolute_address();
-        let target_address = address.wrapping_add(self.y_register as u16);
-        if is_additionnal && address & 0xff00 != target_address & 0xff00 {
-            self.additionnal_cycles += 1;
-        }
-        target_address
-    }
-
-    /// Get val from MEMORY. Address is given as opcode 2-byte argument and Y register
-    fn get_absolute_y_value(&mut self, is_additionnal: bool) -> u8 {
-        let address = self.get_absolute_y_address(is_additionnal);
-        self.bus.read_rom(address)
-    }
-
-    /// Get indirect address given as opcode 2-byte argument and X register
-    fn get_indirect_x_address(&mut self) -> u16 {
-        let address = self.get_zero_page_x_address();
-        self.bus.read_rom_16_no_crossing_page(address)
-    }
-
-    /// Get val from MEMORY. Indirect address is given as opcode 2-byte argument and X register
-    fn get_indirect_x_value(&mut self) -> u8 {
-        let address = self.get_indirect_x_address();
-        self.bus.read_rom(address)
-    }
-
-    /// Write val into MEMORY. Indirect address is given as opcode 2-byte argument and X register///
-    fn set_indirect_x(&mut self, value: u8) {
-        let address = self.get_indirect_x_address();
-        self.bus.write_rom(address, value);
-    }
-
-    /// Get indirect address given as opcode 2-byte argument and Y register
-    fn get_indirect_y_address(&mut self, is_additionnal: bool) -> u16 {
-        let address = self.get_zero_page_address();
-        let address = self.bus.read_rom_16_no_crossing_page(address);
-        let target_address = address.wrapping_add(self.y_register as u16);
-        if is_additionnal && address & 0xff00 != target_address & 0xff00 {
-            self.additionnal_cycles += 1;
-        }
-        target_address
-    }
-
-    /// Get val from MEMORY. Indirect address is given as opcode 2-byte argument and Y register
-    fn get_indirect_y_value(&mut self, is_additionnal: bool) -> u8 {
-        let address = self.get_indirect_y_address(is_additionnal);
-        self.bus.read_rom(address)
-    }
-
-    /// Write val into MEMORY. Indirect address is given as opcode 2-byte argument and Y register
-    fn set_indirect_y(&mut self, value: u8, is_additionnal: bool) {
-        let address = self.get_indirect_y_address(is_additionnal);
-        self.bus.write_rom(address, value);
-    }
-
-    /// Sets flags N and Z according to value
     fn set_flags_nz(&mut self, value: u8) {
-        self.set_negative(value);
-        self.set_zero(value);
-    }
-
-    ///  Set Negative Flag according to value
-    fn set_negative(&mut self, value: u8) {
-        self.negative = (value >> 7) != 0;
-    }
-
-    ///  Set Zero Flag according to value
-    fn set_zero(&mut self, value: u8) {
         self.zero = value == 0;
+        self.negative = value & 0x80 != 0;
     }
 
-    /// Perform ADC operation for val
-    fn adc(&mut self, value: u8) {
-        let adc: u16 = (value as u16) + (self.accumulator as u16) + (self.carry as u16);
-        self.carry = ((adc >> 8) & 1) != 0;
-        let result: u8 = (0xff & adc) as u8;
-        self.overflow = ((self.accumulator ^ result) & (value ^ result) & 0x80) != 0;
-        self.accumulator = result;
-        self.set_flags_nz(self.accumulator);
-    }
+    // ---------------------------------------------------------------- Debug
 
-    /// General implementation for sbc operation
-    /// SBC is the same as ADC with two's complement on second operand
-    fn sbc(&mut self, value: u8) {
-        self.adc(!value);
-    }
-
-    /// General implementation for CMP operation
-    ///
-    /// Args:
-    ///     op1 -- First operand
-    ///     op2 -- First operand
-    ///
-    fn cmp(&mut self, op1: u8, op2: u8) {
-        self.carry = op1 >= op2;
-        self.set_flags_nz(op1.wrapping_sub(op2));
-    }
-
-    /// Function call for ADC $xxxx, X. Absolute, X
-    fn fn_0x7d_with_no_additionnal_cycles(&mut self) -> (u16, u32) {
-        let absolute = self.get_absolute_x_value(false);
-        self.adc(absolute);
-        (3, 4)
-    }
-
-    /// Function call for ADC $xxxx, Y. Absolute, Y
-    fn fn_0x79_with_no_additionnal_cycles(&mut self) -> (u16, u32) {
-        let absolute = self.get_absolute_y_value(false);
-        self.adc(absolute);
-        (3, 4)
-    }
-
-    /// Function call for ADC ($xx), Y. Indirect, Y
-    fn fn_0x71_with_no_additionnal_cycles(&mut self) -> (u16, u32) {
-        let indirect = self.get_indirect_y_value(false);
-        self.adc(indirect);
-        (2, 5)
-    }
-
-    /// Function call for AND $xxxx, X. Absolute, X
-    fn fn_0x3d_with_no_additionnal_cycles(&mut self) -> (u16, u32) {
-        self.accumulator &= self.get_absolute_x_value(false);
-        self.set_flags_nz(self.accumulator);
-        (3, 4)
-    }
-
-    /// Function call for AND $xxxx, Y. Absolute, Y
-    fn fn_0x39_with_no_additionnal_cycles(&mut self) -> (u16, u32) {
-        self.accumulator &= self.get_absolute_y_value(false);
-        self.set_flags_nz(self.accumulator);
-        (3, 4)
-    }
-
-    /// Function call for AND ($xx), Y. Indirect, Y
-    fn fn_0x31_with_no_additionnal_cycles(&mut self) -> (u16, u32) {
-        self.accumulator &= self.get_indirect_y_value(false);
-        self.set_flags_nz(self.accumulator);
-        (2, 5)
-    }
-
-    /// Function call for ASL $xxxx, X. Absolute, X///
-    fn fn_0x1e_with_no_additionnal_cycles(&mut self) -> (u16, u32) {
-        let mut value = self.get_absolute_x_value(false);
-        self.carry = (value >> 7) != 0;
-        value <<= 1;
-        self.set_absolute_x(value, false);
-        self.set_flags_nz(value);
-        (3, 7)
-    }
-
-    /// Function call for EOR $xxxx, X. Absolute, X
-    fn fn_0x5d_with_no_additionnal_cycles(&mut self) -> (u16, u32) {
-        self.accumulator ^= self.get_absolute_x_value(false);
-        self.set_flags_nz(self.accumulator);
-        (3, 4)
-    }
-
-    /// Function call for EOR $xxxx, Y. Absolute, Y
-    fn fn_0x59_with_no_additionnal_cycles(&mut self) -> (u16, u32) {
-        self.accumulator ^= self.get_absolute_y_value(false);
-        self.set_flags_nz(self.accumulator);
-        (3, 4)
-    }
-
-    /// Function call for EOR ($xx), Y. Indirect, Y
-    fn fn_0x51_with_no_additionnal_cycles(&mut self) -> (u16, u32) {
-        self.accumulator ^= self.get_indirect_y_value(false);
-        self.set_flags_nz(self.accumulator);
-        (2, 5)
-    }
-
-    /// Function call for LSR $xxxx, X. Absolute, X
-    fn fn_0x5e_with_no_additionnal_cycles(&mut self) -> (u16, u32) {
-        let mut value = self.get_absolute_x_value(false);
-        self.carry = (value & 1) == 1;
-        value >>= 1;
-        self.set_absolute_x(value, false);
-        self.set_flags_nz(value);
-        (3, 7)
-    }
-
-    /// Function call for ORA $xxxx, X. Absolute, X
-    fn fn_0x1d_with_no_additionnal_cycles(&mut self) -> (u16, u32) {
-        self.accumulator |= self.get_absolute_x_value(false);
-        self.set_flags_nz(self.accumulator);
-        (3, 4)
-    }
-
-    /// Function call for ORA $xxxx, Y. Absolute, Y
-    fn fn_0x19_with_no_additionnal_cycles(&mut self) -> (u16, u32) {
-        self.accumulator |= self.get_absolute_y_value(false);
-        self.set_flags_nz(self.accumulator);
-        (3, 4)
-    }
-
-    /// Function call for ORA ($xx), Y. Indirect, Y
-    fn fn_0x11_with_no_additionnal_cycles(&mut self) -> (u16, u32) {
-        self.accumulator |= self.get_indirect_y_value(false);
-        self.set_flags_nz(self.accumulator);
-        (2, 5)
-    }
-
-    /// Function call for ROL $xxxx, X. Absolute, X
-    fn fn_0x3e_with_no_additionnal_cycles(&mut self) -> (u16, u32) {
-        let val = self.get_absolute_x_value(false);
-        let carry = self.carry as u8;
-        self.carry = (val >> 7) != 0;
-        let val = (val << 1) | (carry);
-        self.set_absolute_x(val, false);
-        self.set_flags_nz(val);
-        (3, 7)
-    }
-
-    /// Function call for ROR$xxxx, X. Absolute, X
-    fn fn_0x7e_with_no_additionnal_cycles(&mut self) -> (u16, u32) {
-        let val = self.get_absolute_x_value(false);
-        let carry = val & 1;
-        let val = (val >> 1) | ((self.carry as u8) << 7);
-        self.carry = carry != 0;
-        self.set_absolute_x(val, false);
-        self.set_flags_nz(val);
-        (3, 7)
-    }
-
-    /// Return a dictionnary containing the current CPU Status. Usefull for debugging
     pub fn get_status(&self) -> Status {
         Status {
             program_counter: self.program_counter,
@@ -537,15 +411,19 @@ impl Cpu {
             x_register: self.x_register,
             y_register: self.y_register,
             status_register: self.get_status_register(),
-            total_cycles: self.total_cycles,
+            total_cycles: self.bus.get_cycles(),
         }
     }
 
-    pub fn get_remaining_cycles(&self) -> u32 {
-        self.remaining_cycles
+    /// Disassembly of the instruction at PC, for logs
+    pub fn disassemble(&self) -> String {
+        addressing::disassemble(self)
     }
 
-    pub fn _get_total_cycles(&self) -> u32 {
-        self.total_cycles
+    /// Length in bytes of the instruction at PC, for logs
+    pub fn instruction_length(&self) -> u16 {
+        OPCODES[self.bus.peek(self.program_counter) as usize]
+            .mode
+            .length()
     }
 }

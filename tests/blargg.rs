@@ -60,8 +60,7 @@ blargg_test!(
 );
 blargg_test!(
     instr_test_v5_03_immediate,
-    "instr_test-v5/rom_singles/03-immediate",
-    ignore = "unofficial immediate opcodes (ANC, ALR, ARR, XAA, AXS...) not implemented"
+    "instr_test-v5/rom_singles/03-immediate"
 );
 blargg_test!(
     instr_test_v5_04_zero_page,
@@ -74,8 +73,7 @@ blargg_test!(
 );
 blargg_test!(
     instr_test_v5_07_abs_xy,
-    "instr_test-v5/rom_singles/07-abs_xy",
-    ignore = "unofficial opcodes SHY, SHX, TAS, LAS, AHX not implemented"
+    "instr_test-v5/rom_singles/07-abs_xy"
 );
 blargg_test!(instr_test_v5_08_ind_x, "instr_test-v5/rom_singles/08-ind_x");
 blargg_test!(instr_test_v5_09_ind_y, "instr_test-v5/rom_singles/09-ind_y");
@@ -97,8 +95,7 @@ blargg_test!(
 );
 blargg_test!(
     instr_timing_1_instr_timing,
-    "instr_timing/rom_singles/1-instr_timing",
-    ignore = "unofficial opcodes not implemented (0x0B ANC...), then cycle timing (#21)"
+    "instr_timing/rom_singles/1-instr_timing"
 );
 blargg_test!(
     instr_timing_2_branch_timing,
@@ -114,38 +111,31 @@ blargg_test!(
 );
 blargg_test!(
     instr_misc_03_dummy_reads,
-    "instr_misc/rom_singles/03-dummy_reads",
-    ignore = "dummy reads not emulated, needs a cycle accurate CPU (#21)"
+    "instr_misc/rom_singles/03-dummy_reads"
 );
 blargg_test!(
     instr_misc_04_dummy_reads_apu,
-    "instr_misc/rom_singles/04-dummy_reads_apu",
-    ignore = "dummy reads not emulated, needs a cycle accurate CPU (#21)"
+    "instr_misc/rom_singles/04-dummy_reads_apu"
 );
 blargg_test!(
     cpu_interrupts_v2_1_cli_latency,
-    "cpu_interrupts_v2/rom_singles/1-cli_latency",
-    ignore = "IRQ latency after CLI needs a cycle accurate CPU (#21)"
+    "cpu_interrupts_v2/rom_singles/1-cli_latency"
 );
 blargg_test!(
     cpu_interrupts_v2_2_nmi_and_brk,
-    "cpu_interrupts_v2/rom_singles/2-nmi_and_brk",
-    ignore = "interrupt timing needs a cycle accurate CPU (#21)"
+    "cpu_interrupts_v2/rom_singles/2-nmi_and_brk"
 );
 blargg_test!(
     cpu_interrupts_v2_3_nmi_and_irq,
-    "cpu_interrupts_v2/rom_singles/3-nmi_and_irq",
-    ignore = "interrupt timing needs a cycle accurate CPU (#21)"
+    "cpu_interrupts_v2/rom_singles/3-nmi_and_irq"
 );
 blargg_test!(
     cpu_interrupts_v2_4_irq_and_dma,
-    "cpu_interrupts_v2/rom_singles/4-irq_and_dma",
-    ignore = "interrupt timing needs a cycle accurate CPU (#21)"
+    "cpu_interrupts_v2/rom_singles/4-irq_and_dma"
 );
 blargg_test!(
     cpu_interrupts_v2_5_branch_delays_irq,
-    "cpu_interrupts_v2/rom_singles/5-branch_delays_irq",
-    ignore = "interrupt timing needs a cycle accurate CPU (#21)"
+    "cpu_interrupts_v2/rom_singles/5-branch_delays_irq"
 );
 blargg_test!(
     ppu_vbl_nmi_01_vbl_basics,
@@ -153,8 +143,7 @@ blargg_test!(
 );
 blargg_test!(
     ppu_vbl_nmi_02_vbl_set_time,
-    "ppu_vbl_nmi/rom_singles/02-vbl_set_time",
-    ignore = "VBL/NMI timing needs a cycle accurate CPU (#21)"
+    "ppu_vbl_nmi/rom_singles/02-vbl_set_time"
 );
 blargg_test!(
     ppu_vbl_nmi_03_vbl_clear_time,
@@ -162,28 +151,23 @@ blargg_test!(
 );
 blargg_test!(
     ppu_vbl_nmi_04_nmi_control,
-    "ppu_vbl_nmi/rom_singles/04-nmi_control",
-    ignore = "NMI when enabling it during VBL not emulated"
+    "ppu_vbl_nmi/rom_singles/04-nmi_control"
 );
 blargg_test!(
     ppu_vbl_nmi_05_nmi_timing,
-    "ppu_vbl_nmi/rom_singles/05-nmi_timing",
-    ignore = "VBL/NMI timing needs a cycle accurate CPU (#21)"
+    "ppu_vbl_nmi/rom_singles/05-nmi_timing"
 );
 blargg_test!(
     ppu_vbl_nmi_06_suppression,
-    "ppu_vbl_nmi/rom_singles/06-suppression",
-    ignore = "VBL/NMI timing needs a cycle accurate CPU (#21)"
+    "ppu_vbl_nmi/rom_singles/06-suppression"
 );
 blargg_test!(
     ppu_vbl_nmi_07_nmi_on_timing,
-    "ppu_vbl_nmi/rom_singles/07-nmi_on_timing",
-    ignore = "VBL/NMI timing needs a cycle accurate CPU (#21)"
+    "ppu_vbl_nmi/rom_singles/07-nmi_on_timing"
 );
 blargg_test!(
     ppu_vbl_nmi_08_nmi_off_timing,
-    "ppu_vbl_nmi/rom_singles/08-nmi_off_timing",
-    ignore = "VBL/NMI timing needs a cycle accurate CPU (#21)"
+    "ppu_vbl_nmi/rom_singles/08-nmi_off_timing"
 );
 blargg_test!(
     ppu_vbl_nmi_09_even_odd_frames,
@@ -191,8 +175,7 @@ blargg_test!(
 );
 blargg_test!(
     ppu_vbl_nmi_10_even_odd_timing,
-    "ppu_vbl_nmi/rom_singles/10-even_odd_timing",
-    ignore = "VBL/NMI timing needs a cycle accurate CPU (#21)"
+    "ppu_vbl_nmi/rom_singles/10-even_odd_timing"
 );
 blargg_test!(apu_test_1_len_ctr, "apu_test/rom_singles/1-len_ctr");
 blargg_test!(apu_test_2_len_table, "apu_test/rom_singles/2-len_table");
@@ -204,16 +187,19 @@ blargg_test!(
     "apu_test/rom_singles/6-irq_flag_timing"
 );
 blargg_test!(apu_test_7_dmc_basics, "apu_test/rom_singles/7-dmc_basics");
-blargg_test!(apu_test_8_dmc_rates, "apu_test/rom_singles/8-dmc_rates");
+blargg_test!(
+    apu_test_8_dmc_rates,
+    "apu_test/rom_singles/8-dmc_rates",
+    ignore = "DMC rate change is a few cycles early relative to the output unit"
+);
 blargg_test!(
     cpu_dummy_writes_cpu_dummy_writes_oam,
-    "cpu_dummy_writes/cpu_dummy_writes_oam",
-    ignore = "dummy writes not emulated, needs a cycle accurate CPU (#21)"
+    "cpu_dummy_writes/cpu_dummy_writes_oam"
 );
 blargg_test!(
     cpu_dummy_writes_cpu_dummy_writes_ppumem,
     "cpu_dummy_writes/cpu_dummy_writes_ppumem",
-    ignore = "dummy writes not emulated, needs a cycle accurate CPU (#21)"
+    ignore = "PPU: side effects of double writes to $2007 not emulated"
 );
 blargg_test!(oam_read_oam_read, "oam_read/oam_read");
 blargg_test!(
@@ -229,29 +215,13 @@ blargg_test!(
     mmc1_instr_test_v5_official_only,
     "instr_test-v5/official_only"
 );
+blargg_test!(mmc1_instr_test_v5_all_instrs, "instr_test-v5/all_instrs");
+blargg_test!(mmc1_instr_misc, "instr_misc/instr_misc");
+blargg_test!(mmc1_instr_timing, "instr_timing/instr_timing");
+blargg_test!(mmc1_cpu_interrupts, "cpu_interrupts_v2/cpu_interrupts");
+blargg_test!(mmc1_ppu_vbl_nmi, "ppu_vbl_nmi/ppu_vbl_nmi");
 blargg_test!(
-    mmc1_instr_test_v5_all_instrs,
-    "instr_test-v5/all_instrs",
-    ignore = "unofficial opcodes not implemented (see instr_test_v5_03 and 07)"
+    mmc1_apu_test,
+    "apu_test/apu_test",
+    ignore = "DMC rate change is a few cycles early relative to the output unit (see apu_test_8)"
 );
-blargg_test!(
-    mmc1_instr_misc,
-    "instr_misc/instr_misc",
-    ignore = "dummy reads not emulated, needs a cycle accurate CPU (#21)"
-);
-blargg_test!(
-    mmc1_instr_timing,
-    "instr_timing/instr_timing",
-    ignore = "unofficial opcodes not implemented (0x0B ANC...), then cycle timing (#21)"
-);
-blargg_test!(
-    mmc1_cpu_interrupts,
-    "cpu_interrupts_v2/cpu_interrupts",
-    ignore = "interrupt timing needs a cycle accurate CPU (#21)"
-);
-blargg_test!(
-    mmc1_ppu_vbl_nmi,
-    "ppu_vbl_nmi/ppu_vbl_nmi",
-    ignore = "VBL/NMI timing needs a cycle accurate CPU (#21)"
-);
-blargg_test!(mmc1_apu_test, "apu_test/apu_test");
