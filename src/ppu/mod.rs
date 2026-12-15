@@ -30,7 +30,8 @@ pub struct Ppu<'a> {
     sprite_count: u8,
     sprite_fetcher_count: usize,
     secondary_oam_pointer: usize,
-    is_first_sprite_0: bool,
+    is_sprite_0_in_next_line: bool,
+    is_sprite_0_in_current_line: bool,
 
     // Cycle management
     col: u16,
@@ -85,7 +86,8 @@ impl Ppu<'_> {
             sprite_count: 0,
             sprite_fetcher_count: 0,
             secondary_oam_pointer: 0,
-            is_first_sprite_0: false,
+            is_sprite_0_in_next_line: false,
+            is_sprite_0_in_current_line: false,
 
             // Cycle management
             col: 0,
@@ -135,7 +137,7 @@ impl Ppu<'_> {
         match self.line {
             0..=239u16 => {
                 if self.col > 0 && self.col < 257 {
-                    if self.is_bg_rendering_enabled() {
+                    if self.is_bg_rendering_enabled() || self.is_sprite_rendering_enabled() {
                         let pixel_color = self.compute_next_pixel();
                         self.screen.update_pixel(
                             (self.col - 1) as u8,
@@ -165,7 +167,6 @@ impl Ppu<'_> {
                 if self.col == 1 {
                     self.clear_vblank();
                     self.clear_sprite0_hit();
-                    self.is_first_sprite_0 = false;
                     self.clear_sprite_overflow();
                 }
             }
@@ -252,7 +253,19 @@ impl Ppu<'_> {
         }
     }
 
+    /// Sprite height (8 or 16 pixels) depending on PPUCTRL bit 5
+    fn sprite_height(&self) -> u16 {
+        if (self.ppuctrl >> 5) & 1 != 0 {
+            16
+        } else {
+            8
+        }
+    }
+
     /// Handle the sprite evaluation process
+    ///
+    /// Sprites evaluated during line N are fetched at cycles 257-320 and rendered on line N+1.
+    /// As OAM Y coordinate is "top of sprite - 1", the row to fetch is simply line - y.
     pub fn next_sprite_evaluation(&mut self) {
         if self.col > 0 && self.col < 65 {
             // During those cycles, Secondary OAM is clear on byte after another
@@ -261,116 +274,90 @@ impl Ppu<'_> {
         if self.col == 64 {
             self.sprite_count = 0;
             self.secondary_oam_pointer = 0;
+            self.is_sprite_0_in_next_line = false;
         }
 
-        if self.secondary_oam_pointer > 7 {
-            self.set_sprite_overflow();
-            return; // Maximum 8 sprites found per frame
-        }
-        if self.col > 64 && self.col < 256 && self.sprite_count < 64 {
-            // During those cycles, sprites are actually evaluated
-            // Fetch next sprite first byte (y coordinate)
-            let sprite_y_coordinate = self.primary_oam[(4 * self.sprite_count) as usize];
-            self.secondary_oam[self.secondary_oam_pointer * 4] = sprite_y_coordinate;
-            let sprite_y_coordinate = sprite_y_coordinate as u16;
-            if self.line >= sprite_y_coordinate && self.line < sprite_y_coordinate + 8 {
-                // If first sprite in primary OAM, then sprite 0 to eventually raise in pixel generator
-                if self.sprite_count == 0 {
-                    self.is_first_sprite_0 = true;
+        // Sprite evaluation only happens on visible lines (not on pre-render line)
+        if self.col > 64 && self.col < 256 && self.sprite_count < 64 && self.line < 240 {
+            let n = 4 * self.sprite_count as usize;
+            let sprite_y_coordinate = self.primary_oam[n] as u16;
+            if self.line >= sprite_y_coordinate
+                && self.line < sprite_y_coordinate + self.sprite_height()
+            {
+                if self.secondary_oam_pointer < 8 {
+                    // Sprite is on the scanline, copy it into secondary OAM
+                    let p = self.secondary_oam_pointer * 4;
+                    self.secondary_oam[p..p + 4].copy_from_slice(&self.primary_oam[n..n + 4]);
+                    if self.sprite_count == 0 {
+                        self.is_sprite_0_in_next_line = true;
+                    }
+                    self.secondary_oam_pointer += 1;
+                } else {
+                    // Maximum 8 sprites per line
+                    self.set_sprite_overflow();
                 }
-                // Le sprite traverse la scanline, on le copy dans  le secondary oam
-                self.secondary_oam[self.secondary_oam_pointer * 4 + 1] =
-                    self.primary_oam[(4 * self.sprite_count + 1) as usize];
-                self.secondary_oam[self.secondary_oam_pointer * 4 + 2] =
-                    self.primary_oam[(4 * self.sprite_count + 2) as usize];
-                self.secondary_oam[self.secondary_oam_pointer * 4 + 3] =
-                    self.primary_oam[(4 * self.sprite_count + 3) as usize];
-                self.secondary_oam_pointer += 1;
             }
             self.sprite_count += 1;
         }
 
         if self.col == 256 {
+            // Current line is fully rendered: prepare sprite registers for next line
             self.sprite_fetcher_count = 0;
             self.clear_sprite_registers();
+            self.is_sprite_0_in_current_line = self.is_sprite_0_in_next_line;
         }
 
+        // Cycles 257-320: fetch up to 8 sprites (one every 8 cycles) for the next line
         if self.sprite_fetcher_count < self.secondary_oam_pointer
             && self.col > 256
             && self.col < 321
+            && self.col % 8 == 5
         {
-            // During those cycles sprites are actually fetched for rendering in the next line
-            match self.col % 8 {
-                // TODO : Split in 1, 3, 5, 7 to closer respect the real NES process
-                1 => (),
-                3 => {
-                    let attribute = self.secondary_oam[self.sprite_fetcher_count * 4 + 2];
-                    self.sprite_attribute_table_register.push_back(attribute);
-                }
-                5 => {
-                    // Fetch sprite low and high byte at the same time on 7 instead of spreading over 8 cycles
-                    let y_coordinate = self.secondary_oam[self.sprite_fetcher_count * 4] as u16;
-                    let tile_address = self.secondary_oam[self.sprite_fetcher_count * 4 + 1] as u16;
-                    let attribute = *self.sprite_attribute_table_register.back().unwrap();
-                    let x_coordinate = self.secondary_oam[self.sprite_fetcher_count * 4 + 3];
+            let p = self.sprite_fetcher_count * 4;
+            let y_coordinate = self.secondary_oam[p] as u16;
+            let tile_index = self.secondary_oam[p + 1] as u16;
+            let attribute = self.secondary_oam[p + 2];
+            let x_coordinate = self.secondary_oam[p + 3];
 
-                    let mut fine_y = self.line - y_coordinate;
+            let height = self.sprite_height();
+            let flip_horizontally = (attribute >> 6) & 1 != 0;
+            let flip_vertically = (attribute >> 7) & 1 != 0;
 
-                    // Flipping
-                    let flip_horizontally = (attribute >> 6) & 1 != 0;
-                    let flip_vertically = (attribute >> 7) & 1 != 0;
-
-                    let mut flipping_offset: u16 = 0;
-                    if flip_vertically {
-                        flipping_offset = 8;
-                    }
-                    if flip_horizontally {
-                        fine_y = 7 - fine_y;
-                    }
-
-                    let chr_bank = ((self.ppuctrl as u16 >> 3) & 1) * 0x1000;
-                    let low_sprite_tile_byte = self.read_ppu_memory(
-                        chr_bank + 16u16 * tile_address + fine_y + flipping_offset,
-                    );
-
-                    self.sprite_x_coordinate_table_register
-                        .push_back(x_coordinate);
-                    self.sprite_low_byte_table_register
-                        .push_back(low_sprite_tile_byte);
-                }
-                7 => {
-                    // Fetch sprite low and high byte at the same time on 7 instead of spreading over 8 cycles
-                    let y_coordinate = self.secondary_oam[self.sprite_fetcher_count * 4] as u16;
-                    let tile_address = self.secondary_oam[self.sprite_fetcher_count * 4 + 1] as u16;
-                    let attribute = *self.sprite_attribute_table_register.back().unwrap();
-
-                    let mut fine_y = self.line - y_coordinate;
-
-                    // Flipping
-                    let flip_horizontally = (attribute >> 6) & 1 != 0;
-                    let flip_vertically = (attribute >> 7) & 1 != 0;
-
-                    if flip_horizontally {
-                        fine_y = 7 - fine_y;
-                    }
-
-                    let chr_bank = ((self.ppuctrl as u16 >> 3) & 1) * 0x1000;
-
-                    let mut flipping_offset: u16 = 8;
-                    if flip_vertically {
-                        flipping_offset = 0;
-                    }
-
-                    let high_sprite_tile_byte = self.read_ppu_memory(
-                        chr_bank + 16u16 * tile_address + fine_y + flipping_offset,
-                    );
-                    self.sprite_high_byte_table_register
-                        .push_back(high_sprite_tile_byte);
-
-                    self.sprite_fetcher_count += 1;
-                }
-                _ => (),
+            let mut row = self.line.wrapping_sub(y_coordinate) % height;
+            if flip_vertically {
+                row = height - 1 - row;
             }
+
+            let tile_address = if height == 8 {
+                let chr_bank = ((self.ppuctrl as u16 >> 3) & 1) * 0x1000;
+                chr_bank + 16 * tile_index + row
+            } else {
+                // 8x16 sprites: bank is given by bit 0 of tile index
+                let chr_bank = (tile_index & 1) * 0x1000;
+                let mut tile = tile_index & 0xfe;
+                if row > 7 {
+                    tile += 1;
+                    row -= 8;
+                }
+                chr_bank + 16 * tile + row
+            };
+
+            let mut low_sprite_tile_byte = self.read_ppu_memory(tile_address);
+            let mut high_sprite_tile_byte = self.read_ppu_memory(tile_address + 8);
+            if flip_horizontally {
+                low_sprite_tile_byte = low_sprite_tile_byte.reverse_bits();
+                high_sprite_tile_byte = high_sprite_tile_byte.reverse_bits();
+            }
+
+            self.sprite_attribute_table_register.push_back(attribute);
+            self.sprite_x_coordinate_table_register
+                .push_back(x_coordinate);
+            self.sprite_low_byte_table_register
+                .push_back(low_sprite_tile_byte);
+            self.sprite_high_byte_table_register
+                .push_back(high_sprite_tile_byte);
+
+            self.sprite_fetcher_count += 1;
         }
     }
 
@@ -386,13 +373,7 @@ impl Ppu<'_> {
             0..=0x1fff => self.cartridge.borrow_mut().read_chr_rom(address),
             0x2000..=0x2fff => self.vram[(address - 0x2000) as usize],
             0x3000..=0x3eff => self.vram[(address - 0x3000) as usize],
-            0x3f00..=0x3fff => {
-                let mut palette_address = 0;
-                if address % 4 != 0 {
-                    palette_address = address % 0x20;
-                }
-                self.palette_vram[palette_address as usize]
-            }
+            0x3f00..=0x3fff => self.palette_vram[Self::palette_index(address)],
             _ => panic!("Out of PPU memory range, address : {:04x}", address),
         }
     }
@@ -409,14 +390,18 @@ impl Ppu<'_> {
             0..=0x1fff => self.cartridge.borrow_mut().write_chr_rom(address, value),
             0x2000..=0x2fff => self.vram[(address - 0x2000) as usize] = value,
             0x3000..=0x3eff => self.vram[(address - 0x3000) as usize] = value,
-            0x3f00..=0x3fff => {
-                let mut palette_address = 0;
-                if address % 4 != 0 {
-                    palette_address = address % 0x20;
-                }
-                self.palette_vram[palette_address as usize] = value
-            }
+            0x3f00..=0x3fff => self.palette_vram[Self::palette_index(address)] = value,
             _ => panic!("Out of PPU memory range, address : {:04x}", address),
+        }
+    }
+
+    /// Palette RAM index, with $3F10/$3F14/$3F18/$3F1C mirrored to $3F00/$3F04/$3F08/$3F0C
+    fn palette_index(address: u16) -> usize {
+        let index = (address & 0x1f) as usize;
+        if index >= 0x10 && index % 4 == 0 {
+            index - 0x10
+        } else {
+            index
         }
     }
 
@@ -470,6 +455,7 @@ impl Ppu<'_> {
     /// Update PPU internal register when CPU write 0x2004 memory address - read OAM at oamaddr
     pub fn write_0x2004(&mut self, value: u8) {
         self.primary_oam[self.oamaddr as usize] = value;
+        self.oamaddr = self.oamaddr.wrapping_add(1);
     }
 
     /// Update PPU internal register when CPU write 0x2005 memory address
@@ -519,9 +505,8 @@ impl Ppu<'_> {
 
     /// Write OAM with memory from main vram passed in value
     pub fn write_oamdma(&mut self, value: &[u8]) {
-        let max = 0xff - self.oamaddr;
-        for i in 0..=max {
-            self.primary_oam[(self.oamaddr + i) as usize] = (*value)[i as usize];
+        for (i, byte) in value.iter().enumerate().take(0x100) {
+            self.primary_oam[self.oamaddr.wrapping_add(i as u8) as usize] = *byte;
         }
     }
 
@@ -572,7 +557,7 @@ impl Ppu<'_> {
 
     /// Return 1 is rendering is enabled, 0 otherwise
     fn is_rendering_enabled(&self) -> bool {
-        self.is_bg_rendering_enabled() && self.is_sprite_rendering_enabled()
+        self.is_bg_rendering_enabled() || self.is_sprite_rendering_enabled()
     }
 
     /// Return 1 is rendering is enabled, 0 otherwise
@@ -643,7 +628,12 @@ impl Ppu<'_> {
 
     // Return a color_index which is a palette index
     pub fn compute_next_pixel(&mut self) -> u8 {
-        let (bg_color_code, bg_color_palette) = self.compute_bg_pixel();
+        let x = self.col - 1;
+        let (mut bg_color_code, bg_color_palette) = self.compute_bg_pixel();
+        // Background disabled, or hidden in the leftmost 8 pixels (PPUMASK bit 1)
+        if !self.is_bg_rendering_enabled() || (x < 8 && (self.ppumask >> 1) & 1 == 0) {
+            bg_color_code = 0;
+        }
         let (sprite_color_code, sprite_color_palette, priority, sprite_id) =
             self.compute_sprite_pixel();
 
@@ -653,7 +643,7 @@ impl Ppu<'_> {
             sprite_color_code,
             sprite_color_palette,
             priority,
-            sprite_id == 0,
+            sprite_id == 0 && x != 255,
         )
     }
 
@@ -685,15 +675,24 @@ impl Ppu<'_> {
     }
 
     /// Compute the elements for the sprite pixel if there is one at that position
+    ///
+    /// Sprites are checked in OAM order: the first non transparent pixel wins.
     fn compute_sprite_pixel(&mut self) -> (u8, u8, u8, u8) {
+        let x = self.col - 1; // Pixel 0 is outputed at col == 1
+        if !self.is_sprite_rendering_enabled() || (x < 8 && (self.ppumask >> 2) & 1 == 0) {
+            return (0, 0, 1, 10);
+        }
         for i in 0..(self.sprite_x_coordinate_table_register.len()) {
             let sprite_x = self.sprite_x_coordinate_table_register[i] as u16;
-            // TODO : self.col must only wrok where no scrolling, use register_v instead ?
-            if self.col >= sprite_x && self.col < sprite_x + 8 {
-                let x_offset = self.col % 8;
+            if x >= sprite_x && x < sprite_x + 8 {
+                let x_offset = x - sprite_x;
                 let bit1 = (self.sprite_low_byte_table_register[i] >> (7 - x_offset)) & 1;
                 let bit2 = (self.sprite_high_byte_table_register[i] >> (7 - x_offset)) & 1;
                 let sprite_color_code = bit1 | (bit2 << 1);
+                if sprite_color_code == 0 {
+                    // Transparent pixel: a sprite behind may still be visible
+                    continue;
+                }
 
                 let attribute = self.sprite_attribute_table_register[i];
                 let priority = (attribute >> 5) & 0x1;
@@ -730,8 +729,7 @@ impl Ppu<'_> {
             // bg color
         }
         // BG color > 0 and Sprite color > 0 --> Set sprite_0
-        // TODO : check that we are on sprite 0 : is it the right method ?
-        if is_sprite_0 && self.is_first_sprite_0 {
+        if is_sprite_0 && self.is_sprite_0_in_current_line {
             self.set_sprite0_hit();
         }
 
