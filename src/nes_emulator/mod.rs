@@ -78,8 +78,8 @@ impl NesEmulator<'_> {
                 if self.cpu.bus.interrupt.borrow_mut().check_and_clear_nmi() {
                     self.cpu.nmi();
                 }
-                if self.cpu.bus.interrupt.borrow_mut().check_and_clear_irq()
-                    && self.cpu.get_interrupt_flag()
+                if !self.cpu.get_interrupt_flag()
+                    && self.cpu.bus.interrupt.borrow_mut().check_and_clear_irq()
                 {
                     self.cpu.irq();
                 }

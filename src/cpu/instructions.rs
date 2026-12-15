@@ -99,6 +99,7 @@ pub enum InstructionCode {
     BCS,
     BMI,
     BNE,
+    BEQ,
     BPL,
     BVC,
     BVS,
@@ -170,10 +171,12 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         name: InstructionCode::BRK,
         mode: InstructionMode::Implied,
         operation: |cpu| {
-            cpu.program_counter += 1;
-            cpu.push((cpu.program_counter >> 8) as u8);
-            cpu.push((cpu.program_counter & 0xff) as u8);
+            // BRK is a 2-byte instruction: return address is PC + 2
+            let return_address = cpu.program_counter.wrapping_add(2);
+            cpu.push((return_address >> 8) as u8);
+            cpu.push((return_address & 0xff) as u8);
             cpu.push(cpu.get_status_register() | (1 << 4));
+            cpu.interrupt = true;
             cpu.program_counter = cpu.bus.read_rom_16(0xfffe);
             InstructionResult {
                 step: 0,
@@ -375,7 +378,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
             if !cpu.negative {
                 cpu.program_counter = cpu.program_counter.wrapping_add(signed as u16);
                 cpu.additionnal_cycles += 1;
-                if cpu.program_counter & 0xff00 != old_pc & 0xff00 {
+                if cpu.program_counter.wrapping_add(2) & 0xff00 != old_pc & 0xff00 {
                     cpu.additionnal_cycles += 1;
                 }
             }
@@ -803,7 +806,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
             if cpu.negative {
                 cpu.program_counter = cpu.program_counter.wrapping_add(signed as u16);
                 cpu.additionnal_cycles += 1;
-                if cpu.program_counter & 0xff00 != old_pc & 0xff00 {
+                if cpu.program_counter.wrapping_add(2) & 0xff00 != old_pc & 0xff00 {
                     cpu.additionnal_cycles += 1
                 }
             }
@@ -1213,10 +1216,14 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         name: InstructionCode::BVC,
         mode: InstructionMode::Relative,
         operation: |cpu| {
+            let old_pc = cpu.program_counter.wrapping_add(2);
             let signed: i8 = cpu.get_immediate() as i8;
             if !cpu.overflow {
                 cpu.program_counter = cpu.program_counter.wrapping_add(signed as u16);
                 cpu.additionnal_cycles += 1;
+                if cpu.program_counter.wrapping_add(2) & 0xff00 != old_pc & 0xff00 {
+                    cpu.additionnal_cycles += 1
+                }
             }
             InstructionResult {
                 step: 2,
@@ -1568,14 +1575,9 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         name: InstructionCode::JMP,
         mode: InstructionMode::Indirect,
         operation: |cpu| {
-            let mut address = cpu.get_absolute_address();
-            if address & 0xFF == 0xFF {
-                // Strange behaviour in nestest.nes where direct jump to re-aligned address where address at end of page
-                address += 1;
-            } else {
-                address = cpu.bus.read_rom_16(address);
-            }
-            cpu.program_counter = address;
+            // 6502 bug: the pointer high byte is read without crossing the page ($xxFF -> $xx00)
+            let pointer = cpu.get_absolute_address();
+            cpu.program_counter = cpu.bus.read_rom_16_no_crossing_page(pointer);
             InstructionResult {
                 step: 0,
                 remaining_cycles: 5,
@@ -1635,7 +1637,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
             if cpu.overflow {
                 cpu.program_counter = cpu.program_counter.wrapping_add(signed as u16);
                 cpu.additionnal_cycles += 1;
-                if cpu.program_counter & 0xff00 != old_pc & 0xff00 {
+                if cpu.program_counter.wrapping_add(2) & 0xff00 != old_pc & 0xff00 {
                     cpu.additionnal_cycles += 1
                 }
             }
@@ -1982,10 +1984,10 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         mode: InstructionMode::Absolute,
         operation: |cpu| {
             let address = cpu.get_absolute_address();
-            cpu.bus.write_rom(address, cpu.y_register);
+            let extra_cycles = cpu.bus.write_rom(address, cpu.y_register);
             InstructionResult {
                 step: 3,
-                remaining_cycles: 4,
+                remaining_cycles: 4 + extra_cycles,
             }
         },
     },
@@ -2008,10 +2010,10 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         mode: InstructionMode::Absolute,
         operation: |cpu| {
             let address = cpu.get_absolute_address();
-            cpu.bus.write_rom(address, cpu.x_register);
+            let extra_cycles = cpu.bus.write_rom(address, cpu.x_register);
             InstructionResult {
                 step: 3,
-                remaining_cycles: 4,
+                remaining_cycles: 4 + extra_cycles,
             }
         },
     },
@@ -2038,7 +2040,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
             if !cpu.carry {
                 cpu.program_counter = cpu.program_counter.wrapping_add(signed as u16);
                 cpu.additionnal_cycles += 1;
-                if cpu.program_counter & 0xff00 != old_pc & 0xff00 {
+                if cpu.program_counter.wrapping_add(2) & 0xff00 != old_pc & 0xff00 {
                     cpu.additionnal_cycles += 1
                 }
             }
@@ -2414,7 +2416,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
             if cpu.carry {
                 cpu.program_counter = cpu.program_counter.wrapping_add(signed as u16);
                 cpu.additionnal_cycles += 1;
-                if cpu.program_counter & 0xff00 != old_pc & 0xff00 {
+                if cpu.program_counter.wrapping_add(2) & 0xff00 != old_pc & 0xff00 {
                     cpu.additionnal_cycles += 1
                 }
             }
@@ -2824,7 +2826,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
             if !cpu.zero {
                 cpu.program_counter = cpu.program_counter.wrapping_add(signed as u16);
                 cpu.additionnal_cycles += 1;
-                if cpu.program_counter & 0xff00 != old_pc & 0xff00 {
+                if cpu.program_counter.wrapping_add(2) & 0xff00 != old_pc & 0xff00 {
                     cpu.additionnal_cycles += 1;
                 }
             }
@@ -3229,7 +3231,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
     },
     Instruction {
         opcode: 0xf0,
-        name: InstructionCode::BNE,
+        name: InstructionCode::BEQ,
         mode: InstructionMode::Relative,
         operation: |cpu| {
             let old_pc = cpu.program_counter + 2;
@@ -3237,7 +3239,7 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
             if cpu.zero {
                 cpu.program_counter = cpu.program_counter.wrapping_add(signed as u16);
                 cpu.additionnal_cycles += 1;
-                if (cpu.program_counter + 2) & 0xff00 != old_pc & 0xff00 {
+                if cpu.program_counter.wrapping_add(2) & 0xff00 != old_pc & 0xff00 {
                     // PC+2 to take into account current instruction size
                     cpu.additionnal_cycles += 1;
                 }
@@ -3272,13 +3274,13 @@ pub const INSTRUCTION_TABLE: [Instruction; 0x100] = [
         name: InstructionCode::ISC,
         mode: InstructionMode::IndirectY,
         operation: |cpu| {
-            let mut value = cpu.get_indirect_y_value(true);
-            value += 1;
-            cpu.set_indirect_y(value, true);
+            // Read-modify-write: fixed 8 cycles, no page crossing penalty
+            let value = cpu.get_indirect_y_value(false).wrapping_add(1);
+            cpu.set_indirect_y(value, false);
             cpu.sbc(value);
             InstructionResult {
                 step: 2,
-                remaining_cycles: 6,
+                remaining_cycles: 8,
             }
         },
     },

@@ -2,7 +2,7 @@
 //! NSTC implementation
 mod screen;
 use crate::bus::interrupt::Interrupt;
-use crate::cartridge::Cartridge;
+use crate::cartridge::{Cartridge, Mirroring};
 use log::info;
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -17,6 +17,7 @@ pub struct Ppu<'a> {
     screen: screen::Screen<'a>,
     interrupt_bus: Rc<RefCell<Interrupt>>,
     cartridge: Rc<RefCell<Cartridge>>,
+    mirroring: Mirroring,
 
     // internal registers
     register_v: u16,  // Current VRAM address, 15 bits
@@ -69,8 +70,10 @@ impl Ppu<'_> {
         _cartridge: Rc<RefCell<Cartridge>>,
         _interrupt_bus: Rc<RefCell<Interrupt>>,
     ) -> Ppu<'static> {
+        let mirroring = _cartridge.borrow().get_mirroring();
         Ppu {
             screen: screen::Screen::new(_sdl_context),
+            mirroring,
             cartridge: _cartridge,
             interrupt_bus: _interrupt_bus,
 
@@ -180,7 +183,8 @@ impl Ppu<'_> {
         }
         if (self.col, self.line) == (0, 0) {
             self.interrupt_bus.borrow_mut().set_frame_updated();
-            if self.is_odd_frame {
+            // Odd frames are one cycle shorter, only when rendering is enabled
+            if self.is_odd_frame && self.is_rendering_enabled() {
                 self.col = 1;
             }
             self.is_odd_frame = !self.is_odd_frame;
@@ -371,8 +375,7 @@ impl Ppu<'_> {
     fn read_ppu_memory(&mut self, address: u16) -> u8 {
         match address {
             0..=0x1fff => self.cartridge.borrow_mut().read_chr_rom(address),
-            0x2000..=0x2fff => self.vram[(address - 0x2000) as usize],
-            0x3000..=0x3eff => self.vram[(address - 0x3000) as usize],
+            0x2000..=0x3eff => self.vram[self.nametable_index(address)],
             0x3f00..=0x3fff => self.palette_vram[Self::palette_index(address)],
             _ => panic!("Out of PPU memory range, address : {:04x}", address),
         }
@@ -388,11 +391,26 @@ impl Ppu<'_> {
     fn write_ppu_memory(&mut self, address: u16, value: u8) {
         match address {
             0..=0x1fff => self.cartridge.borrow_mut().write_chr_rom(address, value),
-            0x2000..=0x2fff => self.vram[(address - 0x2000) as usize] = value,
-            0x3000..=0x3eff => self.vram[(address - 0x3000) as usize] = value,
+            0x2000..=0x3eff => {
+                let index = self.nametable_index(address);
+                self.vram[index] = value
+            }
             0x3f00..=0x3fff => self.palette_vram[Self::palette_index(address)] = value,
             _ => panic!("Out of PPU memory range, address : {:04x}", address),
         }
+    }
+
+    /// VRAM index of a nametable address ($2000-$3EFF), applying cartridge mirroring
+    fn nametable_index(&self, address: u16) -> usize {
+        let address = (address - 0x2000) & 0x0fff; // $3000-$3EFF mirrors $2000-$2EFF
+        let table = address / 0x400;
+        let offset = address % 0x400;
+        let physical_table = match self.mirroring {
+            Mirroring::Vertical => table & 1,    // $2000=$2800, $2400=$2C00
+            Mirroring::Horizontal => table >> 1, // $2000=$2400, $2800=$2C00
+            Mirroring::FourScreen => table,
+        };
+        (physical_table * 0x400 + offset) as usize
     }
 
     /// Palette RAM index, with $3F10/$3F14/$3F18/$3F1C mirrored to $3F00/$3F04/$3F08/$3F0C

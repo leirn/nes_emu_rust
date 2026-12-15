@@ -80,11 +80,10 @@ impl Cpu<'_> {
         //!Execute 6502 Start sequence
 
         // Default is equivalent to JMP ($FFFC)
-        if entry_point == None {
-            self.program_counter = entry_point.unwrap_or_else(|| self.bus.read_rom_16(0xfffc));
-        } else {
-            self.program_counter = entry_point.unwrap();
-        }
+        self.program_counter = match entry_point {
+            Some(address) => address,
+            None => self.bus.read_rom_16(0xfffc),
+        };
 
         //Start sequence push stack three time
         self.push(0);
@@ -115,7 +114,7 @@ impl Cpu<'_> {
         self.total_cycles += self.remaining_cycles;
         self.remaining_cycles -= 1; // Do not count current cycle twice
         self.additionnal_cycles = 0;
-        self.program_counter += instruction_result.step;
+        self.program_counter = self.program_counter.wrapping_add(instruction_result.step);
         self.compteur += 1;
     }
 
@@ -142,7 +141,8 @@ impl Cpu<'_> {
         self.push((self.program_counter & 255) as u8);
         self.push(self.get_status_register() & 0b11101111); // NMI and IRQ set break flag to 0
 
-        self.interrupt = false;
+        // Interrupts are disabled while the handler runs
+        self.interrupt = true;
 
         self.program_counter = self.bus.read_rom_16(address);
         self.remaining_cycles = 7 - 1; // do not count current cycle twice
@@ -181,18 +181,18 @@ impl Cpu<'_> {
     fn push(&mut self, value: u8) {
         self.bus
             .write_rom(0x0100 | (self.stack_pointer as u16), value);
-        self.stack_pointer -= 1; // Will eventually overflow on purpose
+        self.stack_pointer = self.stack_pointer.wrapping_sub(1); // Stack wraps around page 1
     }
 
     /// Pop/Pull value from stack
     fn pull(&mut self) -> u8 {
-        self.stack_pointer += 1; // Will eventually overflow on purpose
+        self.stack_pointer = self.stack_pointer.wrapping_add(1); // Stack wraps around page 1
         self.bus.read_rom(0x0100 | (self.stack_pointer as u16))
     }
 
     /// Get 8 bit immediate value on PC + 1
     fn get_immediate(&mut self) -> u8 {
-        self.bus.read_rom(self.program_counter + 1)
+        self.bus.read_rom(self.program_counter.wrapping_add(1))
     }
 
     /// Write val into Zero Page memory. Address is given as opcode 1-byte argument
@@ -220,7 +220,7 @@ impl Cpu<'_> {
 
     /// Get ZeroPage address to be used for current opcode and X register
     fn get_zero_page_x_address(&mut self) -> u16 {
-        (self.bus.read_rom(self.program_counter + 1) + self.x_register) as u16
+        self.get_immediate().wrapping_add(self.x_register) as u16 // Wraps within zero page
     }
 
     /// Get value at ZeroPage address to be used for current opcode and X register
@@ -237,7 +237,7 @@ impl Cpu<'_> {
 
     /// Get ZeroPage address to be used for current opcode and Y register
     fn get_zero_page_y_address(&mut self) -> u16 {
-        (self.bus.read_rom(self.program_counter + 1) + self.y_register) as u16
+        self.get_immediate().wrapping_add(self.y_register) as u16 // Wraps within zero page
     }
 
     /// Get value at ZeroPage address to be used for current opcode and Y register
@@ -254,7 +254,7 @@ impl Cpu<'_> {
 
     /// Get address given as opcode 2-byte argument
     fn get_absolute_address(&mut self) -> u16 {
-        self.bus.read_rom_16(self.program_counter + 1)
+        self.bus.read_rom_16(self.program_counter.wrapping_add(1))
     }
 
     /// Get val from MEMORY. Address is given as opcode 2-byte argument
@@ -272,8 +272,8 @@ impl Cpu<'_> {
 
     /// Get address given as opcode 2-byte argument and X register
     fn get_absolute_x_address(&mut self, is_additionnal: bool) -> u16 {
-        let address = self.bus.read_rom_16(self.program_counter + 1);
-        let target_address = address + self.x_register as u16;
+        let address = self.get_absolute_address();
+        let target_address = address.wrapping_add(self.x_register as u16);
         if is_additionnal && address & 0xFF00 != target_address & 0xff00 {
             self.additionnal_cycles += 1;
         }
@@ -294,8 +294,8 @@ impl Cpu<'_> {
 
     /// Get address given as opcode 2-byte argument and Y register
     fn get_absolute_y_address(&mut self, is_additionnal: bool) -> u16 {
-        let address = self.bus.read_rom_16(self.program_counter + 1);
-        let target_address = address + self.y_register as u16;
+        let address = self.get_absolute_address();
+        let target_address = address.wrapping_add(self.y_register as u16);
         if is_additionnal && address & 0xff00 != target_address & 0xff00 {
             self.additionnal_cycles += 1;
         }
@@ -330,7 +330,7 @@ impl Cpu<'_> {
     fn get_indirect_y_address(&mut self, is_additionnal: bool) -> u16 {
         let address = self.get_zero_page_address();
         let address = self.bus.read_rom_16_no_crossing_page(address);
-        let target_address = address + self.y_register as u16;
+        let target_address = address.wrapping_add(self.y_register as u16);
         if is_additionnal && address & 0xff00 != target_address & 0xff00 {
             self.additionnal_cycles += 1;
         }
@@ -370,7 +370,7 @@ impl Cpu<'_> {
         let adc: u16 = (value as u16) + (self.accumulator as u16) + (self.carry as u16);
         self.carry = ((adc >> 8) & 1) != 0;
         let result: u8 = (0xff & adc) as u8;
-        self.overflow = (!!((self.accumulator ^ result) & (value ^ result) & 0x80)) != 0;
+        self.overflow = ((self.accumulator ^ result) & (value ^ result) & 0x80) != 0;
         self.accumulator = result;
         self.set_flags_nz(self.accumulator);
     }
@@ -378,7 +378,7 @@ impl Cpu<'_> {
     /// General implementation for sbc operation
     /// SBC is the same as ADC with two's complement on second operand
     fn sbc(&mut self, value: u8) {
-        self.adc(255 - value);
+        self.adc(!value);
     }
 
     /// General implementation for CMP operation
@@ -388,29 +388,8 @@ impl Cpu<'_> {
     ///     op2 -- First operand
     ///
     fn cmp(&mut self, op1: u8, op2: u8) {
-        if op1 > op2 {
-            if op1 - op2 >= 0x80 {
-                self.carry = true;
-                self.negative = true;
-                self.zero = false;
-            } else {
-                self.carry = true;
-                self.negative = false;
-                self.zero = false;
-            }
-        } else if op1 == op2 {
-            self.carry = true;
-            self.negative = false;
-            self.zero = true;
-        } else if op2 - op1 >= 0x80 {
-            self.carry = false;
-            self.negative = false;
-            self.zero = false;
-        } else {
-            self.carry = false;
-            self.negative = true;
-            self.zero = false;
-        }
+        self.carry = op1 >= op2;
+        self.set_flags_nz(op1.wrapping_sub(op2));
     }
 
     /// Function call for ADC $xxxx, X. Absolute, X
