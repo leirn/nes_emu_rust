@@ -1,6 +1,6 @@
 //! Emulator main engine
 mod clock;
-use log::info;
+use log::{debug, info};
 use regex::Regex;
 use sdl2::event::Event;
 use sdl2::keyboard::Keycode;
@@ -29,6 +29,7 @@ pub struct NesEmulator {
     line_index: usize,
     parity: bool,
     log_file: Option<std::io::BufWriter<std::fs::File>>,
+    is_test_finished: bool,
 }
 
 impl NesEmulator {
@@ -51,66 +52,148 @@ impl NesEmulator {
             line_index: 0,
             parity: false,
             log_file: None,
+            is_test_finished: false,
         }
     }
 
-    /// Starts and runs the Emulator execution
-    pub fn start(&mut self, entry_point: Option<u16>) {
+    /// Power on: initialise every component. Must be called before `step`
+    pub fn power_on(&mut self, entry_point: Option<u16>) {
         self.cpu.bus.apu.start();
         self.cpu.bus.ppu.start();
         self.cpu.start(entry_point);
         self.cpu.bus.ppu.next();
         self.cpu.bus.ppu.next();
         self.cpu.bus.ppu.next();
+    }
+
+    /// Execute one CPU cycle (and the matching 3 PPU cycles).
+    ///
+    /// Returns true when a frame has just been completed.
+    pub fn step(&mut self) -> bool {
+        if self.cpu.bus.interrupt.borrow_mut().check_and_clear_nmi() {
+            self.cpu.nmi();
+        }
+        if !self.cpu.get_interrupt_flag()
+            && self.cpu.bus.interrupt.borrow_mut().check_and_clear_irq()
+        {
+            self.cpu.irq();
+        }
+        if self.parity {
+            self.cpu.bus.apu.next();
+        }
+        self.cpu.next();
+        self.cpu.bus.ppu.next();
+        self.cpu.bus.ppu.next();
+        self.cpu.bus.ppu.next();
+
+        // Odd or even cycle. Needed to trigger the apu one every two cpu cycles.
+        self.parity = !self.parity;
+
+        if self.is_test_mode && self.cpu.get_remaining_cycles() == 0 {
+            let cpu_status = self.cpu.get_status();
+            let ppu_status = self.cpu.bus.ppu.get_status();
+            self.check_test(cpu_status, ppu_status);
+        }
+
+        if self.log_file.is_some() && self.cpu.get_remaining_cycles() == 0 {
+            let log = self.get_status_log();
+            if let Some(log_file) = self.log_file.as_mut() {
+                writeln!(log_file, "{}", log).expect("Cannot write execution log");
+            }
+        }
+
+        self.cpu
+            .bus
+            .interrupt
+            .borrow_mut()
+            .check_and_clear_frame_updated()
+    }
+
+    /// Run until the end of the current frame. Returns false if the reference log test ended
+    pub fn run_frame(&mut self) -> bool {
+        while !self.step() {
+            if self.is_test_finished {
+                return false;
+            }
+        }
+        !self.is_test_finished
+    }
+
+    /// Runs a test ROM following blargg's convention and returns its result.
+    ///
+    /// The ROM writes its status at $6000 (0x80 = running, 0x81 = reset needed,
+    /// other = final result code, 0 meaning success), the signature DE B0 61 at
+    /// $6001-$6003 and a zero terminated message from $6004.
+    pub fn run_test_rom(&mut self, max_frames: u32) -> Result<String, String> {
+        self.power_on(None);
+        let mut reset_countdown: Option<u32> = None;
+        for _ in 0..max_frames {
+            self.run_frame();
+            let bus = &self.cpu.bus;
+            let has_signature =
+                bus.peek(0x6001) == 0xde && bus.peek(0x6002) == 0xb0 && bus.peek(0x6003) == 0x61;
+            if !has_signature {
+                continue;
+            }
+            match bus.peek(0x6000) {
+                0x80 => (),
+                0x81 => {
+                    // The ROM asks for a reset, pressed after at least 100ms
+                    match reset_countdown {
+                        None => reset_countdown = Some(6),
+                        Some(0) => {
+                            self.cpu.reset();
+                            reset_countdown = None;
+                        }
+                        Some(n) => reset_countdown = Some(n - 1),
+                    }
+                }
+                code => {
+                    let message = self.read_test_message();
+                    return if code == 0 {
+                        Ok(message)
+                    } else {
+                        Err(format!("result code {}: {}", code, message))
+                    };
+                }
+            }
+        }
+        Err(format!(
+            "no result after {} frames: {}",
+            max_frames,
+            self.read_test_message()
+        ))
+    }
+
+    /// Zero terminated text written by a test ROM from $6004
+    fn read_test_message(&self) -> String {
+        (0x6004..0x7000u16)
+            .map(|address| self.cpu.bus.peek(address))
+            .take_while(|&byte| byte != 0)
+            .map(|byte| byte as char)
+            .collect::<String>()
+            .trim()
+            .to_string()
+    }
+
+    /// Starts and runs the Emulator execution
+    pub fn start(&mut self, entry_point: Option<u16>) {
+        self.power_on(entry_point);
 
         let mut continuer: bool = true;
 
         while continuer {
-            if !self.pause {
-                if self.cpu.bus.interrupt.borrow_mut().check_and_clear_nmi() {
-                    self.cpu.nmi();
+            if self.pause {
+                std::thread::sleep(std::time::Duration::from_millis(16));
+            } else {
+                if !self.run_frame() {
+                    break; // Reference log test is over
                 }
-                if !self.cpu.get_interrupt_flag()
-                    && self.cpu.bus.interrupt.borrow_mut().check_and_clear_irq()
-                {
-                    self.cpu.irq();
-                }
-                if self.parity {
-                    self.cpu.bus.apu.next();
-                }
-                self.cpu.next();
-                self.cpu.bus.ppu.next();
-                self.cpu.bus.ppu.next();
-                self.cpu.bus.ppu.next();
-
-                // Odd or even cycle. Needed to trigger the apu one every two cpu cycles.
-                self.parity = !self.parity;
-
-                if self.is_test_mode && self.cpu.get_remaining_cycles() == 0 {
-                    let cpu_status = self.cpu.get_status();
-                    let ppu_status = self.cpu.bus.ppu.get_status();
-                    self.check_test(cpu_status, ppu_status);
-                }
-
-                if self.log_file.is_some() && self.cpu.get_remaining_cycles() == 0 {
-                    let log = self.get_status_log();
-                    if let Some(log_file) = self.log_file.as_mut() {
-                        writeln!(log_file, "{}", log).expect("Cannot write execution log");
-                    }
-                }
-
-                if self
-                    .cpu
-                    .bus
-                    .interrupt
-                    .borrow_mut()
-                    .check_and_clear_frame_updated()
-                {
-                    self.clock.tick();
-                    info!("FPS : {}", self.clock.get_fps());
-                }
+                self.clock.tick();
+                debug!("FPS : {}", self.clock.get_fps());
             }
 
+            // Inputs are polled once per frame, as games read the controllers once per frame
             let mut event_pump = self.sdl_context.borrow_mut().event_pump().unwrap();
             for event in event_pump.poll_iter() {
                 match event {
@@ -253,6 +336,11 @@ impl NesEmulator {
         self.pause = !self.pause;
     }
 
+    /// True when the whole reference log has been checked without discrepancy
+    pub fn is_test_successful(&self) -> bool {
+        self.is_test_finished && self.line_index == self.lines.len()
+    }
+
     /// Activate test mode and set the execution reference file
     pub fn set_test_mode(&mut self, file_name: &str) {
         self.is_test_mode = true;
@@ -265,9 +353,13 @@ impl NesEmulator {
 
     /// Performs test execution against reference execution log to find descrepancies
     fn check_test(&mut self, cpu_status: crate::cpu::Status, ppu_status: crate::ppu::Status) {
+        if self.is_test_finished {
+            return;
+        }
         if self.line_index == self.lines.len() {
             info!("Test déroulé sans erreur ! SUCCESS !!!");
-            std::process::exit(0);
+            self.is_test_finished = true;
+            return;
         }
         let current_line = self.lines[self.line_index].clone();
         self.line_index += 1;
@@ -293,8 +385,8 @@ impl NesEmulator {
         }
 
         let log_status = LogFileLine::new(current_line.as_str());
-        info!("{}", current_line);
-        info!("{:x}  {:02x} {} {}  {:30}  A:{:02x} X:{:02x} Y:{:02x} P:{:02x} SP:{:02x} PPU:{},{} CYC:{}",
+        debug!("{}", current_line);
+        debug!("{:x}  {:02x} {} {}  {:30}  A:{:02x} X:{:02x} Y:{:02x} P:{:02x} SP:{:02x} PPU:{},{} CYC:{}",
             cpu_status.program_counter,
             opcode,
             opcode_arg_1,

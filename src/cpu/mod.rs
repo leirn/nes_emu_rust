@@ -90,6 +90,14 @@ impl Cpu {
         self.remaining_cycles = 7 - 1;
     }
 
+    /// Reset button: reload PC from the reset vector, SP decreases by 3, interrupts disabled
+    pub fn reset(&mut self) {
+        self.program_counter = self.bus.read_rom_16(0xfffc);
+        self.stack_pointer = self.stack_pointer.wrapping_sub(3);
+        self.interrupt = true;
+        self.remaining_cycles = 7 - 1;
+    }
+
     /// Execute the next CPU cycles.
     ///
     /// If There are remaining cycles from previous opcode execution, does noting.
