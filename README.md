@@ -23,6 +23,25 @@ Current status:
 
 More information on https://crates.io/crates/sdl2
 
+# Build on Windows
+
+SDL2 is not stored in this repository. Download the official development libraries once,
+from PowerShell:
+
+```
+./scripts/setup-sdl2-windows.ps1
+```
+
+The script checks the archive checksums, puts the import libraries in `sdl2/` (used by
+`build.rs`) and `SDL2.dll` next to `Cargo.toml`, where `cargo run` finds it. Both are
+ignored by git.
+
+# Releases
+
+Pushing a tag `v*` runs the `Release` workflow: it builds a Windows package (executable
+and SDL2 DLL, with the SDL license) and a Linux package (executable using the system
+`libsdl2-2.0-0`) and attaches them to a GitHub release.
+
 # Tests
 
 Test ROMs are not stored in the repository. Download them once, then run the tests:
