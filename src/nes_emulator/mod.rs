@@ -2,7 +2,7 @@
 mod clock;
 use log::{debug, info};
 use regex::Regex;
-use sdl2::event::Event;
+use sdl2::event::{Event, WindowEvent};
 use sdl2::keyboard::Keycode;
 use std::cell::RefCell;
 use std::fs::File;
@@ -203,6 +203,10 @@ impl NesEmulator {
                         keycode: Some(Keycode::P),
                         ..
                     } => self.toggle_pause(),
+                    Event::Window {
+                        win_event: WindowEvent::SizeChanged(..),
+                        ..
+                    } => self.cpu.bus.ppu.resize_screen(),
                     Event::KeyDown {
                         keycode: Some(Keycode::S),
                         ..

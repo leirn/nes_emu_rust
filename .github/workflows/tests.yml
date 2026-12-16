@@ -11,10 +11,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install SDL2 and a virtual display
+      # The emulator opens a window rendered with wgpu: virtual display + software Vulkan driver
+      - name: Install SDL2, a virtual display and a software GPU
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsdl2-dev xvfb
+          sudo apt-get install -y libsdl2-dev xvfb mesa-vulkan-drivers
 
       - uses: dtolnay/rust-toolchain@stable
 

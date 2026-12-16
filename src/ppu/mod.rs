@@ -128,6 +128,11 @@ impl Ppu {
         }
     }
 
+    /// To call when the window is resized
+    pub fn resize_screen(&mut self) {
+        self.screen.resize();
+    }
+
     /// Start the PPU at NES start up
     pub fn start(&mut self) {
         self.screen.start();

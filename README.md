@@ -37,3 +37,5 @@ cargo test --release
   Tests that do not pass yet are ignored with the reason: `cargo test --release -- --ignored` lists the remaining work.
 
 On Linux without a display, run the tests with `xvfb-run -a` and `SDL_AUDIODRIVER=dummy`, as the CI does.
+The display uses the GPU through [retro-render](https://github.com/leirn/retro-render) (wgpu): without
+a GPU, install a software Vulkan driver (`mesa-vulkan-drivers` on Debian/Ubuntu).
