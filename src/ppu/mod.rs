@@ -527,7 +527,7 @@ impl Ppu {
     pub fn write_0x2005(&mut self, value: u8) {
         self.ppuscroll = (self.ppuscroll << 8) + value as u16;
         if !self.register_w {
-            self.register_t = (self.register_t & 0b111111111100000) | ((value as u16) >> 5);
+            self.register_t = (self.register_t & 0b111111111100000) | ((value as u16) >> 3);
             self.register_x = value & 0b111;
             self.register_w = true;
         } else {
