@@ -1,0 +1,93 @@
+name: Release
+
+# Builds ready-to-run packages:
+# - Windows: executable + official SDL2 DLLs (downloaded by scripts/setup-sdl2-windows.ps1)
+# - Linux: executable, using the system SDL2 (libsdl2-2.0-0)
+# Pushing a tag v* publishes them in a GitHub release. On pull requests touching the
+# packaging, the packages are only built (and kept as workflow artifacts).
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/**
+      - build.rs
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Download SDL2
+        shell: pwsh
+        run: ./scripts/setup-sdl2-windows.ps1
+
+      - name: Build
+        run: cargo build --release
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $dir = "nes_emu_rust-windows-x64"
+          New-Item -ItemType Directory $dir | Out-Null
+          Copy-Item target/release/nes_emu_rust.exe, SDL2.dll, LICENSE, README.md $dir
+          Copy-Item -Recurse sdl2/licenses $dir/licenses
+          Compress-Archive $dir "$dir.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nes_emu_rust-windows-x64
+          path: nes_emu_rust-windows-x64.zip
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install SDL2
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsdl2-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release
+
+      - name: Package
+        run: |
+          dir=nes_emu_rust-linux-x64
+          mkdir $dir
+          cp target/release/nes_emu_rust LICENSE README.md $dir/
+          true
+          tar czf $dir.tar.gz $dir
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nes_emu_rust-linux-x64
+          path: nes_emu_rust-linux-x64.tar.gz
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
