@@ -173,8 +173,10 @@ impl Ppu {
                 }
             }
             261u16 => {
+                // The pre-render line fetches like a visible line: it reloads the vertical
+                // scroll from t (dots 280-304) and prefetches the first two tiles of line 0
+                self.next_background_evaluation();
                 if self.col > 0 && self.col < 257 {
-                    self.next_background_evaluation();
                     self.next_sprite_evaluation();
                 }
                 if self.col == 1 {
@@ -213,7 +215,7 @@ impl Ppu {
             if self.col > 0 && self.col < 257 {
                 self.load_tile_data();
             }
-            if self.col == 257 {
+            if self.col == 257 && self.is_rendering_enabled() {
                 self.copy_hor_t_to_hor_v();
             }
             if self.col > 320 && self.col < 337 {
@@ -241,7 +243,9 @@ impl Ppu {
                     | ((self.register_v >> 4) & 0x38)
                     | ((self.register_v >> 2) & 0x07);
                 let at_byte = self.read_ppu_memory(attribute_address);
-                self.set_at_byte(at_byte);
+                // Keep the 2 bits of the 16x16 area of this tile (bit 1 of coarse X and Y)
+                let shift = ((self.register_v >> 4) & 4) | (self.register_v & 2);
+                self.set_at_byte((at_byte >> shift) & 0b11);
             }
             5 => {
                 // read low BG Tile Byte for N+2 tile
@@ -262,6 +266,10 @@ impl Ppu {
             }
             0 => {
                 self.shift_registers();
+                // v only moves while rendering is enabled
+                if !self.is_rendering_enabled() {
+                    return;
+                }
                 if self.col == 256 {
                     self.inc_vert_v();
                 } else {
@@ -710,17 +718,8 @@ impl Ppu {
         let bit2 = (self.bg_high_byte_table_register[register_level] >> (7 - fine_x)) & 1;
         let bg_color_code = bit1 | (bit2 << 1);
 
-        let attribute = self.bg_attribute_table_register[register_level];
-
-        // la position réelle x et y dépendent du coin en haut à gauche défini par register_t + fine x ou y  + la position réelle sur l'écran
-        let shift_x = (self.register_t & 0x1f) + (self.col - 1) + self.register_x as u16;
-        let shift_y =
-            ((self.register_t & 0x3e0) >> 5) + self.line + ((self.register_t & 0x7000) >> 12);
-
-        // Compute which zone to select in the attribute byte
-        let shift =
-            ((if shift_x % 32 > 15 { 1 } else { 0 }) + (if shift_y % 32 > 15 { 2 } else { 0 })) * 2;
-        let bg_color_palette = (attribute >> shift) & 0b11;
+        // Palette selected when the attribute byte was fetched
+        let bg_color_palette = self.bg_attribute_table_register[register_level];
         (bg_color_code, bg_color_palette)
     }
 
@@ -810,7 +809,7 @@ impl Ppu {
         self.bg_nt_table_register.push_back(nt_byte);
     }
 
-    /// Set at_byte into registers
+    /// Set the palette of the fetched tile (2 bits taken from its attribute byte) into registers
     pub fn set_at_byte(&mut self, at_byte: u8) {
         self.bg_attribute_table_register.push_back(at_byte);
     }
