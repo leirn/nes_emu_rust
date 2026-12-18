@@ -8,7 +8,7 @@ This repository intends to port nes_emu_py once it will be working enough.
 This a sandbox to learn programming in Rust.
 
 Current status:
-- CPU : cycle accurate, official and unofficial opcodes. Passes nestest and blargg's instruction, timing and interrupt tests
+- CPU : cycle accurate, official and unofficial opcodes. Passes nestest and blargg's instruction, timing and interrupt tests. The core lives in its own crate, [cpu-6502](https://github.com/leirn/cpu-6502)
 - PPU : background, sprites, VBlank/NMI timing. Open bus not emulated
 - APU : 5 channels, frame counter, DMC DMA, audio output
 - Inputs : controller 1 and 2
