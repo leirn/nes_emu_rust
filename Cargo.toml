@@ -18,6 +18,7 @@ regex = "1"
 log = "0.4"
 simple_logger = "2.3.0"
 
+cpu-6502 = { git = "https://github.com/leirn/cpu-6502", rev = "430db83f07e29900686fd31cd006661ed59a7025" }
 retro-render = { git = "https://github.com/leirn/retro-render", rev = "3fa1724a1a3eb889d3d15a40dfa75db44c2747a2" }
 
 [dependencies.sdl2]
