@@ -1,5 +1,6 @@
 //! Emulator main engine
 mod clock;
+mod input;
 use log::{debug, info};
 use regex::Regex;
 use sdl2::event::{Event, WindowEvent};
@@ -21,6 +22,7 @@ pub struct NesEmulator {
     is_test_mode: bool,
     pub sdl_context: Rc<RefCell<sdl2::Sdl>>,
     clock: clock::Clock,
+    input: input::Input,
     _cartridge: Rc<RefCell<Cartridge>>,
     cpu: Cpu,
     lines: Vec<String>,
@@ -37,12 +39,14 @@ impl NesEmulator {
 
         let _cartridge = Rc::new(RefCell::new(Cartridge::new(rom_file)));
         let _cpu = Cpu::new(_sdl_context.clone(), _cartridge.clone());
+        let input = input::Input::new(&_sdl_context.borrow());
 
         NesEmulator {
             pause: false,
             is_test_mode: false,
             sdl_context: _sdl_context,
             clock: clock::Clock::new(60), // 60 fps target
+            input,
             _cartridge,
             cpu: _cpu,
             lines: vec![],
@@ -193,6 +197,9 @@ impl NesEmulator {
             // Inputs are polled once per frame, as games read the controllers once per frame
             let mut event_pump = self.sdl_context.borrow_mut().event_pump().unwrap();
             for event in event_pump.poll_iter() {
+                if self.input.handle(&event) {
+                    continue;
+                }
                 match event {
                     Event::Quit { .. }
                     | Event::KeyDown {
@@ -211,73 +218,11 @@ impl NesEmulator {
                         keycode: Some(Keycode::S),
                         ..
                     } => println!("{}", self.get_status_log()),
-                    Event::KeyDown {
-                        keycode: Some(Keycode::Up),
-                        ..
-                    } => self.cpu.bus.controller_1.set_up(),
-                    Event::KeyUp {
-                        keycode: Some(Keycode::Up),
-                        ..
-                    } => self.cpu.bus.controller_1.clear_up(),
-                    Event::KeyDown {
-                        keycode: Some(Keycode::Down),
-                        ..
-                    } => self.cpu.bus.controller_1.set_down(),
-                    Event::KeyUp {
-                        keycode: Some(Keycode::Down),
-                        ..
-                    } => self.cpu.bus.controller_1.clear_down(),
-                    Event::KeyDown {
-                        keycode: Some(Keycode::Left),
-                        ..
-                    } => self.cpu.bus.controller_1.set_left(),
-                    Event::KeyUp {
-                        keycode: Some(Keycode::Left),
-                        ..
-                    } => self.cpu.bus.controller_1.clear_left(),
-                    Event::KeyDown {
-                        keycode: Some(Keycode::Right),
-                        ..
-                    } => self.cpu.bus.controller_1.set_right(),
-                    Event::KeyUp {
-                        keycode: Some(Keycode::Right),
-                        ..
-                    } => self.cpu.bus.controller_1.clear_right(),
-                    Event::KeyDown {
-                        keycode: Some(Keycode::Escape),
-                        ..
-                    } => self.cpu.bus.controller_1.set_select(),
-                    Event::KeyUp {
-                        keycode: Some(Keycode::Escape),
-                        ..
-                    } => self.cpu.bus.controller_1.clear_select(),
-                    Event::KeyDown {
-                        keycode: Some(Keycode::Return),
-                        ..
-                    } => self.cpu.bus.controller_1.set_start(),
-                    Event::KeyUp {
-                        keycode: Some(Keycode::Return),
-                        ..
-                    } => self.cpu.bus.controller_1.clear_start(),
-                    Event::KeyDown {
-                        keycode: Some(Keycode::Space),
-                        ..
-                    } => self.cpu.bus.controller_1.set_a(),
-                    Event::KeyUp {
-                        keycode: Some(Keycode::Space),
-                        ..
-                    } => self.cpu.bus.controller_1.clear_a(),
-                    Event::KeyDown {
-                        keycode: Some(Keycode::LCtrl),
-                        ..
-                    } => self.cpu.bus.controller_1.set_b(),
-                    Event::KeyUp {
-                        keycode: Some(Keycode::LCtrl),
-                        ..
-                    } => self.cpu.bus.controller_1.clear_b(),
                     _ => (),
                 }
             }
+            self.cpu.bus.controller_1.set_status(self.input.state(0));
+            self.cpu.bus.controller_2.set_status(self.input.state(1));
         }
     }
 
