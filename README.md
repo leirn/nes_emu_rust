@@ -11,9 +11,24 @@ Current status:
 - CPU : cycle accurate, official and unofficial opcodes. Passes nestest and blargg's instruction, timing and interrupt tests. The core lives in its own crate, [cpu-6502](https://github.com/leirn/cpu-6502)
 - PPU : background, sprites, VBlank/NMI timing. Open bus not emulated
 - APU : 5 channels, frame counter, DMC DMA, audio output
-- Inputs : controller 1 and 2
+- Inputs : controller 1 and 2, keyboard or game controllers (PS4, PS5, Xbox, Switch Pro...)
 - Mappers : 0 (NROM) and 1 (MMC1)
 
+
+# Controls
+
+The first game controller plugged in is player 1, the second player 2 (hot-plugging works).
+The keyboard always drives player 1.
+
+| NES    | Keyboard  | PS4 controller (same positions on others) |
+|--------|-----------|-------------------------------------------|
+| D-pad  | Arrows    | D-pad or left stick                       |
+| A      | Space     | Circle (or Triangle)                      |
+| B      | Left Ctrl | Cross (or Square)                         |
+| Select | Escape    | Share                                     |
+| Start  | Return    | Options                                   |
+
+Other keys: P pause, S print the CPU state, Q quit.
 
 # Setup development environment
 
